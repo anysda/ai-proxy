@@ -1,0 +1,45 @@
+# ai-proxy ignore rules. Lockfiles are tracked on purpose: do not add *.lock.
+
+# JavaScript / Nuxt
+node_modules/
+.pnpm-store/
+.nuxt/
+.output/
+.data/
+dist
+coverage/
+playwright-report/
+test-results/
+blob-report/
+*.tsbuildinfo
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+htmlcov/
+.coverage
+.coverage.*
+
+# Local environment and editor files
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Installer and test artifacts
+*.log
+*.tmp
+/tmp/
+scratch/
+
+# Owner-filled Authentik OIDC config: a secret, never committed
+/oidc.yaml
