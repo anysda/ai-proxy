@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ai-proxy-api"
+version = "0.1.0"
+description = "Panel API, installer CLI and diagnostics for ai-proxy"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "argon2-cffi==25.1.0",
+    "fastapi==0.165.0",
+    "httpx==0.29.0",
+    "pyyaml==6.0.4",
+    "uvicorn==0.55.0",
+    "websocket-client==1.9.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy==2.4.1",
+    "pip-tools==7.7.0",
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+    "types-pyyaml==6.0.12.20261122",
+    "vulture==2.16",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ai_proxy_api"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ai_proxy_api"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+mypy_path = "src"
+files = ["src"]
+warn_unused_ignores = true
+
+[tool.vulture]
+paths = ["src/ai_proxy_api"]
+min_confidence = 80
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q --strict-markers"
