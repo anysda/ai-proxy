@@ -1,0 +1,40 @@
+[Unit]
+Description=ai-proxy relay for OpenAI (CLIProxyAPI 127.0.0.1:8318)
+Documentation=https://github.com/anysda/ai-proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=relay
+Group=relay
+Environment=HOME=/var/lib/ai-proxy/relay/openai
+Environment=TZ=America/New_York
+Environment=GOMEMLIMIT=80MiB
+ExecStart=/opt/ai-proxy/bin/cli-proxy-api -local-model -config /etc/ai-proxy/relay/openai.yaml
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+LimitNOFILE=65536
+MemoryMax=160M
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+ReadWritePaths=/etc/ai-proxy/relay /var/lib/ai-proxy/relay
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictSUIDSGID=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

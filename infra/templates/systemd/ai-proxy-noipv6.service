@@ -1,0 +1,17 @@
+[Unit]
+Description=ai-proxy disables IPv6 after the provider network configuration
+Documentation=https://github.com/anysda/ai-proxy
+After=network-online.target
+Wants=network-online.target
+Before=ai-proxy-api.service ai-proxy-claude.service ai-proxy-openai.service ai-proxy-browser.service caddy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Netplan assigns the provider IPv6 address before the sysctl defaults apply,
+# so the kernel gets it back on every boot. Writing the per-interface sysctl
+# after the network is online removes the address and keeps it disabled.
+ExecStart=/bin/sh -c 'for path in /proc/sys/net/ipv6/conf/*/disable_ipv6; do [ -e "$path" ] && printf 1 > "$path"; done'
+
+[Install]
+WantedBy=multi-user.target

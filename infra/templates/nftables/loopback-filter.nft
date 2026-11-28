@@ -1,0 +1,27 @@
+# ai-proxy: loopback services are reachable only by the process that owns them.
+# The API (root) reads Chrome over CDP; Caddy proxies websockify and the relays;
+# the browser user runs TigerVNC and websockify. Any other local user is dropped,
+# so a compromised relay cannot read provider cookies or forge forwarded IPs.
+table inet ai_proxy_filter {
+	chain output {
+		type filter hook output priority 0; policy accept;
+		ip daddr 127.0.0.1 tcp dport 9222 meta skuid != 0 counter drop
+		ip daddr 127.0.0.1 tcp dport 5901 meta skuid != 0 meta skuid != @BROWSER_UID@ counter drop
+		ip daddr 127.0.0.1 tcp dport 8444 meta skuid != 0 meta skuid != @CADDY_UID@ counter drop
+		ip daddr 127.0.0.1 tcp dport 8090 meta skuid != 0 meta skuid != @CADDY_UID@ counter drop
+		ip daddr 127.0.0.1 tcp dport 8317 meta skuid != 0 meta skuid != @CADDY_UID@ counter drop
+		ip daddr 127.0.0.1 tcp dport 8318 meta skuid != 0 meta skuid != @CADDY_UID@ counter drop
+	}
+}
+
+# The relay serves the provider OAuth callback on its management port, but the
+# remote browser must not reach that port. Its connections to the two callback
+# ports are redirected to the loopback Caddy listener, which forwards only the
+# callback paths.
+table inet ai_proxy_oauth {
+	chain output {
+		type nat hook output priority -100; policy accept;
+		ip daddr 127.0.0.1 tcp dport 8317 meta skuid @BROWSER_UID@ redirect to :@OAUTH_PROXY_PORT@
+		ip daddr 127.0.0.1 tcp dport 8318 meta skuid @BROWSER_UID@ redirect to :@OAUTH_PROXY_PORT@
+	}
+}

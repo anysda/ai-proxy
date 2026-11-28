@@ -1,0 +1,17 @@
+[Unit]
+Description=ai-proxy loopback access filter (DevTools, VNC and websockify)
+Documentation=https://github.com/anysda/ai-proxy
+After=network-online.target ufw.service
+Before=ai-proxy-api.service ai-proxy-claude.service ai-proxy-openai.service ai-proxy-browser.service caddy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# A repair run reloads the table, so drop a stale copy first; nft has no
+# idempotent "replace table" operation for a file.
+ExecStartPre=-/usr/sbin/nft delete table inet ai_proxy_filter
+ExecStart=/usr/sbin/nft -f /etc/ai-proxy/loopback-filter.nft
+ExecStop=/usr/sbin/nft delete table inet ai_proxy_filter
+
+[Install]
+WantedBy=multi-user.target

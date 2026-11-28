@@ -1,0 +1,54 @@
+[Unit]
+Description=ai-proxy panel API (FastAPI on 127.0.0.1:8090)
+Documentation=https://github.com/anysda/ai-proxy
+After=network-online.target ai-proxy-claude.service ai-proxy-openai.service
+Wants=network-online.target ai-proxy-claude.service ai-proxy-openai.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+# The installer renders the machine facts into this unit and the API settings
+# into api.env. The API runs from the deployed source tree with the locked venv.
+Environment=AI_PROXY_IP=@AI_PROXY_IP@
+Environment=AI_PROXY_DB=/var/lib/ai-proxy/panel.db
+Environment=AI_PROXY_ETC=/etc/ai-proxy
+Environment=AI_PROXY_DATA=/var/lib/ai-proxy
+Environment=AI_PROXY_OPT=/opt/ai-proxy
+Environment=PYTHONPATH=/opt/ai-proxy/api/src
+EnvironmentFile=/etc/ai-proxy/api.env
+ExecStart=/opt/ai-proxy/venv/bin/python -m ai_proxy_api serve
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+LimitNOFILE=65536
+MemoryMax=160M
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+# /run is tmpfs: a ReadWritePaths entry there is gone after a reboot and unit
+# start fails with 226/NAMESPACE. The API writes only the data and config trees.
+ReadWritePaths=/var/lib/ai-proxy /etc/ai-proxy
+# No internet: loopback only. The API talks to the relays and serves the panel
+# through Caddy; anything else is a bug.
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictSUIDSGID=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

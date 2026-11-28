@@ -1,0 +1,38 @@
+[Unit]
+Description=ai-proxy remote browser (TigerVNC + websockify + headful Chrome)
+Documentation=https://github.com/anysda/ai-proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=browser
+Group=browser
+Environment=DISPLAY=:1
+Environment=LANG=en_US.UTF-8
+Environment=HOME=/var/lib/ai-proxy/browser
+EnvironmentFile=/etc/ai-proxy/browser.env
+ExecStart=/opt/ai-proxy/browser/start.sh
+# Started and stopped on demand by the API; never restarted automatically.
+Restart=no
+TimeoutStopSec=15
+KillMode=control-group
+MemoryHigh=1024M
+MemoryMax=1200M
+OOMPolicy=stop
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ai-proxy/browser
+# TigerVNC, matchbox and Chrome share a writable /tmp for the X11 socket
+# and display lock without exposing those paths to other units.
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+LockPersonality=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+RestrictRealtime=true
+TasksMax=256
