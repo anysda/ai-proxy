@@ -1,0 +1,24 @@
+{
+  "caddy": {
+    "version": "2.11.9",
+    "url": "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.deb",
+    "sha256": "bbea4aeaadc86b233c168cc33bad9daa1cbce756dc08949b783b45398f8e65cb"
+  },
+  "cliproxyapi": {
+    "version": "8.1.8",
+    "url": "https://github.com/router-for-me/CLIProxyAPI/releases/download/v8.1.8/CLIProxyAPI_8.1.8_linux_amd64_no-plugin.tar.gz",
+    "sha256": "4b43724a787d24f01fb09bde8e6b2374a42b167eb9a79208acd32b44977039b7",
+    "binary": "cli-proxy-api"
+  },
+  "chrome": {
+    "version": "158.0.8127.88-1",
+    "url": "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.88-1_amd64.deb",
+    "sha256": "a656b2db00a8cb7f13a1d754f6aad91f84014906452c6dfb7f3ead93035da03b"
+  },
+  "xray": {
+    "version": "v26.11.9",
+    "url": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip",
+    "sha256": "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82",
+    "binary": "xray"
+  }
+}
