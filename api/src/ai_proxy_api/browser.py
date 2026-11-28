@@ -1,0 +1,480 @@
+"""Browser unit lifecycle and Chrome app-window control.
+
+The API starts the unit through systemd, writes the first page URL to a
+root-owned file and reads the resulting tabs over the loopback Chrome DevTools
+Protocol. New app windows are requested through a FIFO consumed inside the
+unit, whose private X11 namespace stays inaccessible to the API.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import logging
+import os
+import re
+import socket
+import stat
+import subprocess
+import threading
+import time
+import urllib.parse
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Protocol
+
+from .cdp import CdpClient, CdpError, PageAction, PopupMonitor, Target
+from .settings import Settings
+
+LOGGER = logging.getLogger("ai_proxy_api.browser")
+READINESS_TIMEOUT_SECONDS = 30.0
+READINESS_POLL_SECONDS = 0.05
+TAB_TIMEOUT_SECONDS = 10.0
+TAB_POLL_SECONDS = 0.1
+IDLE_WATCH_INTERVAL_SECONDS = 5.0
+LOOPBACK = "127.0.0.1"
+BROWSER_START_URL = "https://duckduckgo.com/"
+MAX_URL_LENGTH = 2048
+TAB_ID_PATTERN = re.compile(r"^[0-9A-Fa-f]{32}$")
+# Hosts whose DNS records point at loopback without looking like an IP address.
+LOOPBACK_DNS_DOMAINS = ("localtest.me", "lvh.me", "nip.io", "xip.io", "sslip.io", "traefik.me")
+INTERNAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
+# Chrome accepts octal, decimal and hexadecimal IPv4 spellings; only the
+# canonical dotted-decimal form may reach the private-address check.
+NUMERIC_HOST_LABEL = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
+
+BrowserState = Literal["starting", "running", "stopped", "error"]
+
+
+class BrowserError(RuntimeError):
+    """The browser unit or its control channel failed."""
+
+
+class InvalidUrl(ValueError):
+    """The requested page URL is not allowed."""
+
+
+class InvalidTab(ValueError):
+    """The tab id does not name a Chrome page target."""
+
+
+class LastTab(RuntimeError):
+    """The only tab of the browser cannot be closed."""
+
+
+@dataclass(frozen=True)
+class TabsView:
+    """The active target id and the tabs in their stable panel order."""
+
+    active: str | None
+    tabs: tuple[Target, ...]
+
+
+class Systemctl(Protocol):
+    """The subset of systemd control the API needs."""
+
+    def stop(self, unit: str) -> None: ...
+
+    def restart(self, unit: str) -> None: ...
+
+    def is_active(self, unit: str) -> bool: ...
+
+    def result(self, unit: str) -> str: ...
+
+
+class Clock(Protocol):
+    def now(self) -> float: ...
+
+    def sleep(self, seconds: float) -> None: ...
+
+
+class Probe(Protocol):
+    def wait_ready(self, host: str, port: int, timeout: float) -> bool: ...
+
+
+class SystemClock:
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+class SystemctlRunner:
+    """Run systemctl without a shell or echoing unit output."""
+
+    def __init__(self, systemctl: str = "systemctl") -> None:
+        self._systemctl = systemctl
+
+    def stop(self, unit: str) -> None:
+        self._run("stop", unit)
+
+    def restart(self, unit: str) -> None:
+        self._run("restart", unit)
+
+    def is_active(self, unit: str) -> bool:
+        try:
+            result = subprocess.run(
+                [self._systemctl, "is-active", "--quiet", unit],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BrowserError(f"could not query unit {unit}") from exc
+        return result.returncode == 0
+
+    def result(self, unit: str) -> str:
+        try:
+            result = subprocess.run(
+                [self._systemctl, "show", "--property=Result", "--value", unit],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BrowserError(f"could not query unit {unit}") from exc
+        if result.returncode != 0:
+            raise BrowserError(f"could not query unit {unit}")
+        return result.stdout.strip()
+
+    def _run(self, action: str, unit: str) -> None:
+        try:
+            result = subprocess.run(
+                [self._systemctl, action, unit],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BrowserError(f"could not {action} unit {unit}") from exc
+        if result.returncode != 0:
+            raise BrowserError(f"could not {action} unit {unit}")
+
+
+class TcpProbe:
+    """TCP readiness probe for the loopback websockify listener."""
+
+    def wait_ready(self, host: str, port: int, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                with socket.create_connection((host, port), timeout=1.0):
+                    return True
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(READINESS_POLL_SECONDS)
+
+
+class BrowserManager:
+    """Track the unit state and control its Chrome app windows."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        systemctl: Systemctl,
+        probe: Probe,
+        cdp: CdpClient,
+        clock: Clock | None = None,
+    ) -> None:
+        self._settings = settings
+        self._systemctl = systemctl
+        self._probe = probe
+        self._cdp = cdp
+        self._clock = clock or SystemClock()
+        self._last_seen = self._clock.now()
+        self._state: BrowserState = "stopped"
+        # systemd reports Result=exit-code after the SIGTERM of a normal stop;
+        # this flag keeps that shutdown from being reported as a crash.
+        self._clean_stop = False
+        # Every start gets a new number. A delayed stop beacon from the page
+        # that has just been left must not kill the browser a new page started.
+        self._generation = 0
+        self._order: list[str] = []
+        self._popup_monitor: PopupMonitor | None = None
+        self._lock = threading.Lock()
+        # Starting and stopping the unit must not interleave: a stop that runs
+        # inside a start would leave a half-started unit.
+        self._op_lock = threading.Lock()
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    # -- Unit ----------------------------------------------------------
+
+    def status(self) -> BrowserState:
+        if self._state == "starting":
+            return "starting"
+        if self._systemctl.is_active(self._settings.browser_unit):
+            self._clean_stop = False
+            self._state = "running"
+            return "running"
+        if self._state == "error":
+            return "error"
+        if self._clean_stop:
+            self._state = "stopped"
+            return "stopped"
+        result = self._systemctl.result(self._settings.browser_unit)
+        self._state = "stopped" if result in ("", "success", "oom-kill") else "error"
+        return self._state
+
+    def start(self, url: str) -> None:
+        with self._op_lock:
+            self._close_popup_monitor()
+            self._generation += 1
+            LOGGER.info(
+                "browser start unit=%s generation=%d host=%s",
+                self._settings.browser_unit,
+                self._generation,
+                urllib.parse.urlsplit(url).netloc or "-",
+            )
+            self._state = "starting"
+            self._clean_stop = False
+            self._order.clear()
+            self.touch()
+            try:
+                self._write_url(url)
+                self._systemctl.restart(self._settings.browser_unit)
+                ready = self._probe.wait_ready(LOOPBACK, self._settings.browser_port, READINESS_TIMEOUT_SECONDS)
+                if not ready:
+                    raise BrowserError("the browser did not become ready within 30 seconds")
+                try:
+                    self._popup_monitor = self._cdp.monitor_popups(self._open_linked_tab)
+                except CdpError as exc:
+                    raise BrowserError("the browser did not accept the DevTools popup listener") from exc
+            except BrowserError:
+                self._state = "error"
+                with suppress(BrowserError):
+                    self._systemctl.stop(self._settings.browser_unit)
+                raise
+            self._state = "running"
+
+    def stop(self, generation: int | None = None) -> None:
+        with self._op_lock:
+            if generation is not None and generation != self._generation:
+                LOGGER.info("browser stop ignored: stale generation=%s current=%d", generation, self._generation)
+                return
+            LOGGER.info("browser stop unit=%s generation=%d", self._settings.browser_unit, self._generation)
+            self._close_popup_monitor()
+            try:
+                self._systemctl.stop(self._settings.browser_unit)
+            except BrowserError:
+                self._clean_stop = False
+                self._state = "error"
+                raise
+            self._clean_stop = True
+            self._state = "stopped"
+            self._order.clear()
+            self.touch()
+
+    # -- Tabs ----------------------------------------------------------
+
+    def tabs(self) -> TabsView:
+        with self._lock:
+            return self._current()
+
+    def create_tab(self, url: str) -> TabsView:
+        with self._lock:
+            existing = {tab.id for tab in self._current().tabs}
+            tab_id = self._open_window(url, existing)
+            self._call(self._cdp.activate_target, tab_id)
+            return self._current()
+
+    def activate_tab(self, tab_id: str) -> TabsView:
+        with self._lock:
+            if not any(tab.id == tab_id for tab in self._current().tabs):
+                raise InvalidTab("the tab is not open")
+            self._call(self._cdp.activate_target, tab_id)
+            return self._current()
+
+    def close_tab(self, tab_id: str) -> TabsView:
+        with self._lock:
+            view = self._current()
+            if not any(tab.id == tab_id for tab in view.tabs):
+                raise InvalidTab("the tab is not open")
+            if len(view.tabs) == 1:
+                raise LastTab("the only tab cannot be closed")
+            self._call(self._cdp.close_target, tab_id)
+            self._order = [item for item in self._order if item != tab_id]
+            return self._current(frozenset({tab_id}))
+
+    def navigate(self, url: str) -> TabsView:
+        """Open a new app window at ``url`` and close the previously active one."""
+        with self._lock:
+            view = self._current()
+            previous = view.active
+            self._open_window(url, {tab.id for tab in view.tabs})
+            if previous is not None:
+                self._call(self._cdp.close_target, previous)
+                self._order = [item for item in self._order if item != previous]
+            return self._current(frozenset() if previous is None else frozenset({previous}))
+
+    def update_active_page(self, action: PageAction) -> TabsView:
+        with self._lock:
+            view = self._current()
+            if view.active is None:
+                raise InvalidTab("no tab is open")
+            self._call(lambda tab_id: self._cdp.update_page(tab_id, action), view.active)
+            return self._current()
+
+    # -- Heartbeat -----------------------------------------------------
+
+    def touch(self) -> None:
+        self._last_seen = self._clock.now()
+
+    def idle_expired(self) -> bool:
+        return self._clock.now() - self._last_seen > self._settings.browser_idle_seconds
+
+    def stop_if_idle(self) -> bool:
+        if not self.idle_expired() or self.status() not in ("starting", "running"):
+            return False
+        LOGGER.info("stopping idle browser unit %s", self._settings.browser_unit)
+        self.stop()
+        return True
+
+    async def idle_watcher(self, interval: float = IDLE_WATCH_INTERVAL_SECONDS) -> None:
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await asyncio.to_thread(self.stop_if_idle)
+            except BrowserError:
+                LOGGER.warning("could not stop the idle browser unit")
+
+    # -- Internals -----------------------------------------------------
+
+    def _current(self, exclude: frozenset[str] = frozenset()) -> TabsView:
+        visible = [tab for tab in self._targets() if tab.id not in exclude]
+        ids = [tab.id for tab in visible]
+        self._order = [item for item in self._order if item in ids]
+        self._order.extend(item for item in ids if item not in self._order)
+        by_id = {tab.id: tab for tab in visible}
+        tabs = tuple(by_id[item] for item in self._order)
+        return TabsView(active=visible[0].id if visible else None, tabs=tabs)
+
+    def _targets(self) -> list[Target]:
+        try:
+            return self._cdp.list_page_targets()
+        except CdpError as exc:
+            raise BrowserError("the browser did not answer the DevTools request") from exc
+
+    def _call(self, action: Callable[[str], None], tab_id: str) -> None:
+        try:
+            action(tab_id)
+        except CdpError as exc:
+            raise BrowserError("the browser did not answer the DevTools request") from exc
+
+    def _open_window(self, url: str, existing: set[str]) -> str:
+        self._send_action(f"new-tab\t{url}")
+        deadline = self._clock.now() + TAB_TIMEOUT_SECONDS
+        while True:
+            for tab in self._targets():
+                if tab.id not in existing:
+                    return tab.id
+            if self._clock.now() >= deadline:
+                raise BrowserError("the browser did not open a tab within 10 seconds")
+            self._clock.sleep(TAB_POLL_SECONDS)
+
+    def _open_linked_tab(self, url: str) -> None:
+        try:
+            self.create_tab(validate_url(url))
+        except (BrowserError, InvalidUrl) as exc:
+            LOGGER.warning("linked tab was not opened: %s", type(exc).__name__)
+
+    def _close_popup_monitor(self) -> None:
+        if self._popup_monitor is None:
+            return
+        self._popup_monitor.close()
+        self._popup_monitor = None
+
+    def _send_action(self, action: str) -> None:
+        path: Path = self._settings.browser_action_file
+        descriptor: int | None = None
+        try:
+            flags = os.O_WRONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(path, flags)
+            if not stat.S_ISFIFO(os.fstat(descriptor).st_mode):
+                raise BrowserError("the browser action path is not a FIFO")
+            payload = (action + "\n").encode("utf-8")
+            if os.write(descriptor, payload) != len(payload):
+                raise BrowserError("could not write the browser action")
+        except OSError as exc:
+            raise BrowserError("could not write the browser action") from exc
+        finally:
+            if descriptor is not None:
+                with suppress(OSError):
+                    os.close(descriptor)
+
+    def _write_url(self, url: str) -> None:
+        # The API unit runs with an empty capability bounding set, so it cannot
+        # chown a fresh file to the browser group. The installer creates
+        # ``browser-url`` as root:browser 0640 once; the API only rewrites the
+        # content in place, and the unit reads the file when it starts.
+        path: Path = self._settings.browser_url_file
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            existed = path.exists()
+            path.write_text(url + "\n", encoding="utf-8")
+            if not existed:
+                # Before the first install no file exists; keep it readable so
+                # the browser still starts, and let the next install tighten it.
+                with suppress(PermissionError):
+                    path.chmod(0o644)
+        except OSError as exc:
+            raise BrowserError("could not write the browser URL file") from exc
+
+
+def validate_url(raw: str) -> str:
+    """Return the URL when it is a public http(s) page, raise otherwise."""
+    if not raw or len(raw) > MAX_URL_LENGTH:
+        raise InvalidUrl("the URL length is not allowed")
+    if any(char.isspace() or not char.isprintable() for char in raw):
+        raise InvalidUrl("the URL contains whitespace or control characters")
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError as exc:
+        raise InvalidUrl("the URL cannot be parsed") from exc
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise InvalidUrl("the URL must use http or https")
+    if parsed.username is not None or parsed.password is not None:
+        raise InvalidUrl("the URL must not carry user information")
+    _reject_private_host(parsed.hostname)
+    return raw
+
+
+def validate_tab_id(raw: str) -> str:
+    """Return the id when it looks like a Chrome target id, raise otherwise."""
+    if not TAB_ID_PATTERN.fullmatch(raw):
+        raise InvalidTab("the tab id is not a Chrome target id")
+    return raw
+
+
+def _reject_private_host(host: str) -> None:
+    lowered = host.lower().rstrip(".")
+    if not lowered:
+        raise InvalidUrl("the URL host is empty")
+    if "%" in lowered:
+        # An IPv6 zone id would address a link-local interface; no canonical
+        # host name carries a percent sign.
+        raise InvalidUrl("the URL host is not a canonical name")
+    if lowered == "localhost" or lowered.endswith(INTERNAL_HOST_SUFFIXES):
+        raise InvalidUrl("localhost is not a public page")
+    if any(lowered == domain or lowered.endswith(f".{domain}") for domain in LOOPBACK_DNS_DOMAINS):
+        raise InvalidUrl("the URL host resolves to a loopback address")
+    numeric = all(NUMERIC_HOST_LABEL.fullmatch(label) for label in lowered.split("."))
+    try:
+        address = ipaddress.ip_address(lowered)
+    except ValueError as exc:
+        if numeric:
+            raise InvalidUrl("the URL host is not a canonical IP address") from exc
+        return
+    private_flags = (address.is_loopback, address.is_private, address.is_link_local, address.is_reserved)
+    if any(private_flags) or address.is_unspecified or address.is_multicast:
+        raise InvalidUrl("the URL points into a private network")

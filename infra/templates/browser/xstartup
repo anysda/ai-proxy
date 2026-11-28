@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# X session: borderless window management and one app-mode Chrome window.
+set -Eeuo pipefail
+
+readonly URL_FILE=/var/lib/ai-proxy/browser-url
+readonly PROFILE_DIR=/var/lib/ai-proxy/browser/profile
+readonly CHROME=/opt/google/chrome/google-chrome
+readonly DEFAULT_URL=https://duckduckgo.com/
+readonly MAX_URL_LENGTH=2048
+
+export LANG=en_US.UTF-8
+export LC_ALL=en_US.UTF-8
+umask 0077
+mkdir -p "$PROFILE_DIR"
+chmod 0700 "$PROFILE_DIR"
+
+if command -v matchbox-window-manager >/dev/null 2>&1; then
+  matchbox-window-manager -use_titlebar no >/dev/null 2>&1 &
+else
+  printf 'ai-proxy browser: matchbox-window-manager is not installed\n' >&2
+  exit 1
+fi
+
+# The API writes the file; anything that is not a plain http(s) page is ignored.
+initial_url=$DEFAULT_URL
+if [ -s "$URL_FILE" ]; then
+  candidate="$(head -n 1 "$URL_FILE" | tr -d '\r\n')"
+  if [ "${#candidate}" -le "$MAX_URL_LENGTH" ] && [[ $candidate =~ ^https?://[^[:space:][:cntrl:]]+$ ]]; then
+    initial_url="$candidate"
+  fi
+fi
+
+# systemctl stop is abrupt; the next start must not cover the site with a restore bubble.
+python3 - "$PROFILE_DIR/Default/Preferences" <<'PY'
+import json
+import os
+import sys
+
+path = sys.argv[1]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+try:
+    with open(path, encoding="utf-8") as handle:
+        preferences = json.load(handle)
+except (OSError, ValueError):
+    preferences = {}
+if not isinstance(preferences, dict):
+    preferences = {}
+preferences["exit_type"] = "Normal"
+preferences["exited_cleanly"] = True
+preferences.setdefault("session", {})["restore_on_startup"] = 5
+preferences["session"]["restore_on_startup_migrated"] = True
+preferences["credentials_enable_service"] = False
+preferences["credentials_enable_autofill"] = False
+profile = preferences.setdefault("profile", {})
+profile["password_manager_enabled"] = False
+profile["password_manager_leak_detection"] = False
+preferences["translate"] = {"enabled": False}
+preferences["signin"] = {"allowed": False}
+preferences["sync"] = {"requested": False}
+preferences["metrics"] = {"reporting_enabled": False}
+preferences["user_experience_metrics"] = {"reporting_enabled": False}
+preferences["safebrowsing"] = {"enabled": False}
+preferences["alternate_error_pages"] = {"enabled": False}
+preferences["dns_prefetching"] = {"enabled": False}
+preferences["net"] = {"network_prediction_options": 2}
+profile["default_content_setting_values"] = {
+    "notifications": 2,
+    "geolocation": 2,
+    "media_stream_camera": 2,
+    "media_stream_mic": 2,
+}
+temporary = path + ".tmp"
+with open(temporary, "w", encoding="utf-8") as handle:
+    json.dump(preferences, handle, separators=(",", ":"))
+os.replace(temporary, path)
+PY
+
+# Keep Chrome headful and sandboxed in app mode: one window without tabs,
+# omnibox, avatar or menus. Automation, incognito and User-Agent overrides are
+# deliberately absent; the profile persists across unit stops.
+exec "$CHROME" \
+  --user-data-dir="$PROFILE_DIR" \
+  --app="$initial_url" \
+  --force-device-scale-factor=1 \
+  --window-size=1280,800 \
+  --remote-debugging-port=9222 \
+  --remote-debugging-address=127.0.0.1 \
+  --disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,NetworkPrediction \
+  --disable-background-networking \
+  --disable-breakpad \
+  --disable-domain-reliability \
+  --disable-component-update \
+  --disable-sync \
+  --no-pings \
+  --no-service-autorun \
+  --no-first-run \
+  --no-default-browser-check \
+  --hide-crash-restore-bubble \
+  --disk-cache-size=67108864
