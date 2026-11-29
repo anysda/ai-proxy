@@ -108,13 +108,11 @@ export const passwordChangeRequestSchema = z.object({
   new_password: newPasswordSchema
 })
 
-export const TOKEN_LABEL_NOTE = '1-40 characters: letters, digits, space, - _ .'
-
 export const tokenLabelSchema = z
   .string()
   .min(1, 'Enter a label')
   .max(40, 'Use at most 40 characters')
-  .regex(/^[A-Za-z0-9 ._-]+$/, 'Use letters, digits, space, - _ .')
+  .regex(/^[A-Za-z\u0400-\u0481\u048A-\u052F0-9 ._-]+$/u, 'Use Latin or Cyrillic letters, digits, space, - _ .')
   .refine((label) => label.trim() === label, 'No leading or trailing spaces')
 
 export const TOKEN_LIMIT = 10

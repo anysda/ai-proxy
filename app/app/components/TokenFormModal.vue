@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TOKEN_LABEL_NOTE, tokenLabelSchema } from '~/utils/schemas'
+import { tokenLabelSchema } from '~/utils/schemas'
 
 const open = defineModel<boolean>('open', { required: true })
 const props = withDefaults(
@@ -62,7 +62,7 @@ function submit() {
   >
     <template #body>
       <form class="space-y-4" @submit.prevent="submit">
-        <p v-if="props.mode === 'rotate'" class="text-sm text-default">
+        <p v-if="props.mode === 'rotate'" class="text-sm text-default whitespace-pre-wrap">
           Rotate the token "{{ props.objectLabel }}"?
         </p>
         <UFormField label="Label" :error="errorText || undefined">
@@ -74,9 +74,6 @@ function submit() {
             maxlength="40"
             @input="onInput"
           />
-          <template #help>
-            <span class="text-xs text-muted">{{ TOKEN_LABEL_NOTE }}</span>
-          </template>
         </UFormField>
       </form>
     </template>

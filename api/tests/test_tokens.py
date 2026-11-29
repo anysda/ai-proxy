@@ -75,9 +75,12 @@ def test_openai_create_returns_the_versioned_endpoint(password_client: TestClien
     assert created["endpoint"] == f"{settings.panel_origin}/openai/v1"
 
 
-def test_labels_are_unique_case_insensitively(password_client: TestClient) -> None:
-    _create(password_client, "Alpha")
-    response = password_client.post("/api/providers/anthropic/tokens", json={"label": "alpha"})
+@pytest.mark.parametrize("label", ["Alpha", "Сімейний  Токен.Ёж-1"])
+def test_labels_are_unique_case_insensitively(password_client: TestClient, label: str) -> None:
+    _create(password_client, label)
+    assert password_client.get("/api/providers/anthropic").json()["tokens"][0]["label"] == label
+
+    response = password_client.post("/api/providers/anthropic/tokens", json={"label": label.lower()})
     assert response.status_code == 409
     assert response.json() == {"error": "duplicate_name", "message": "Name already exists"}
 
@@ -115,13 +118,14 @@ def test_rotate_replaces_the_relay_key(password_client: TestClient, relays, data
     assert rows[0].label == "Rotate me"
 
 
-def test_rotate_can_rename_with_uniqueness(password_client: TestClient, relays, database: Database) -> None:
+def test_rotate_can_rename_with_uniqueness(password_client: TestClient, relays) -> None:
     first = _create(password_client, "First")
-    _create(password_client, "Second")
-    rename = password_client.post(f"/api/providers/anthropic/tokens/{first['id']}/rotate", json={"label": "Renamed"})
+    _create(password_client, "Ёлка")
+    path = f"/api/providers/anthropic/tokens/{first['id']}/rotate"
+    rename = password_client.post(path, json={"label": "Новое Имя"})
     assert rename.status_code == 200
-    assert _tokens(database)[0].label == "Renamed"
-    duplicate = password_client.post(f"/api/providers/anthropic/tokens/{first['id']}/rotate", json={"label": "second"})
+    assert password_client.get("/api/providers/anthropic").json()["tokens"][0]["label"] == "Новое Имя"
+    duplicate = password_client.post(path, json={"label": "ёлка"})
     assert duplicate.status_code == 409
     assert duplicate.json()["error"] == "duplicate_name"
     assert len(relays["anthropic"].api_keys) == 2

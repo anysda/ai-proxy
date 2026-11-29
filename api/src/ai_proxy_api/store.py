@@ -156,17 +156,11 @@ def count_tokens(connection: sqlite3.Connection, provider: str) -> int:
 
 
 def label_taken(connection: sqlite3.Connection, provider: str, label: str, *, exclude_id: int | None = None) -> bool:
-    if exclude_id is None:
-        row = connection.execute(
-            "SELECT 1 FROM token WHERE provider = ? AND lower(label) = lower(?)",
-            (provider, label),
-        ).fetchone()
-    else:
-        row = connection.execute(
-            "SELECT 1 FROM token WHERE provider = ? AND lower(label) = lower(?) AND id != ?",
-            (provider, label, exclude_id),
-        ).fetchone()
-    return row is not None
+    row = connection.execute(
+        "SELECT id FROM token WHERE provider = ? AND label_key = ?",
+        (provider, label.lower()),
+    ).fetchone()
+    return row is not None and row["id"] != exclude_id
 
 
 def insert_token(
@@ -181,10 +175,10 @@ def insert_token(
 ) -> TokenRow:
     cursor = connection.execute(
         """
-        INSERT INTO token (provider, account_id, label, prefix, token_hash, created_at, rotated_at)
-        VALUES (?, ?, ?, ?, ?, ?, NULL)
+        INSERT INTO token (provider, account_id, label, label_key, prefix, token_hash, created_at, rotated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
         """,
-        (provider, account_id, label, prefix, token_hash, format_timestamp(now)),
+        (provider, account_id, label, label.lower(), prefix, token_hash, format_timestamp(now)),
     )
     token_id = int(cursor.lastrowid or 0)
     row = connection.execute("SELECT * FROM token WHERE id = ?", (token_id,)).fetchone()
@@ -203,16 +197,14 @@ def update_token(
     rotated: bool,
     now: datetime,
 ) -> TokenRow:
-    if rotated:
-        connection.execute(
-            "UPDATE token SET label = ?, prefix = ?, token_hash = ?, rotated_at = ? WHERE id = ?",
-            (label, prefix, token_hash, format_timestamp(now), token_id),
-        )
-    else:
-        connection.execute(
-            "UPDATE token SET label = ?, prefix = ?, token_hash = ? WHERE id = ?",
-            (label, prefix, token_hash, token_id),
-        )
+    connection.execute(
+        """
+        UPDATE token
+        SET label = ?, label_key = ?, prefix = ?, token_hash = ?, rotated_at = coalesce(?, rotated_at)
+        WHERE id = ?
+        """,
+        (label, label.lower(), prefix, token_hash, format_timestamp(now) if rotated else None, token_id),
+    )
     row = connection.execute("SELECT * FROM token WHERE id = ?", (token_id,)).fetchone()
     if row is None:
         raise sqlite3.DatabaseError("updated token row is missing")

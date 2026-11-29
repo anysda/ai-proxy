@@ -14,7 +14,7 @@ const emit = defineEmits<{ confirm: [] }>()
   <UModal v-model:open="open" :title="props.title" :close="false" :ui="{ content: 'sm:max-w-md', footer: 'justify-end' }">
     <template #body>
       <div class="space-y-3">
-        <p class="text-sm text-default">{{ props.message }}</p>
+        <p class="text-sm text-default whitespace-pre-wrap">{{ props.message }}</p>
         <p v-if="props.error" class="text-sm text-error">{{ props.error }}</p>
       </div>
     </template>

@@ -34,7 +34,7 @@ from .settings import PROVIDERS, Settings
 
 LOGGER = logging.getLogger("ai_proxy_api.service")
 LABEL_MAX_LENGTH = 40
-LABEL_PATTERN = re.compile(rf"[A-Za-z0-9 ._-]{{1,{LABEL_MAX_LENGTH}}}")
+LABEL_PATTERN = re.compile(rf"[A-Za-z\u0400-\u0481\u048a-\u052f0-9 ._-]{{1,{LABEL_MAX_LENGTH}}}")
 LIMIT_REACHED = "Limit reached (10)"
 OAUTH_LIFETIME = timedelta(minutes=5)
 LINK_EXPIRED = "Link expired, start again"
@@ -122,7 +122,8 @@ def validate_label(label: str) -> str:
         raise ServiceError(
             400,
             "invalid_name",
-            f"Name must be 1-{LABEL_MAX_LENGTH} characters: letters, digits, spaces, '-', '_' and '.'.",
+            f"Name must be 1-{LABEL_MAX_LENGTH} characters: Latin or Cyrillic letters, "
+            "digits, spaces, '-', '_' and '.'.",
         )
     return label
 

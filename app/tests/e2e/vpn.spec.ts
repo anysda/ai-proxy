@@ -22,22 +22,25 @@ test('shows the VPN tab with the Reality endpoint before Browser', async ({ page
   await expect(page.locator('.tokens-table th')).toHaveText(['Label', 'Created', 'Actions'])
 })
 
-test('creates a key and shows only its QR code', async ({ page, request }) => {
+test('creates a key with its original Cyrillic label and shows only its QR code', async ({ page, request }) => {
+  const label = 'Домашний  Ключ'
   await signIn(page)
   await page.goto('/panel/vpn')
 
   await page.getByRole('button', { name: 'Create key' }).click()
   const form = page.getByRole('dialog')
   await expect(form.getByText('New VPN key')).toBeVisible()
-  await form.getByLabel('Label').fill('laptop')
+  await expect(form.getByText('1-40 characters: letters, digits, space, - _ .')).toHaveCount(0)
+  await form.getByLabel('Label').fill(label)
   await form.getByRole('button', { name: 'Create' }).click()
 
   const qr = qrDialog(page)
   await expect(qr).toBeVisible()
-  await expect(page.getByText('Key created')).toBeVisible()
-  await expect(qr.locator('.vpn-qr svg')).toBeVisible()
+  await expect(qr.getByRole('heading', { name: 'Key configuration' })).toBeVisible()
+  await expect(qr.getByRole('img', { name: `QR code for ${label}` }).locator('svg')).toBeVisible()
+  await expect(qr.getByText(label, { exact: true })).toHaveText(new RegExp(`^${label}$`), { useInnerText: true })
   await expect(qr).toContainText(ENDPOINT)
-  await expect(qr.getByText('Scan this code with an Xray-compatible app (VLESS Reality).')).toBeVisible()
+  await expect(qr.getByText('Scan this code with an Xray-compatible app (VLESS Reality).')).toHaveCount(0)
   await expect(qr.getByRole('button', { name: /download|copy/i })).toHaveCount(0)
   await expect(qr.locator('code, pre')).toHaveCount(0)
 
@@ -45,8 +48,8 @@ test('creates a key and shows only its QR code', async ({ page, request }) => {
   await page.mouse.click(5, 5)
   await expect(qr).toBeHidden()
 
-  const row = page.locator('tbody tr').filter({ hasText: 'laptop' })
-  await expect(row).toBeVisible()
+  const cell = page.getByRole('cell', { name: label, exact: true })
+  await expect(cell).toHaveText(new RegExp(`^${label}$`), { useInnerText: true })
   const { vpnKeys } = await stubState(request)
   expect(vpnKeys).toHaveLength(1)
   // The UUID is the client credential: it lives inside the QR link, not on the page.
@@ -76,6 +79,7 @@ test('shows the QR code of an existing key', async ({ page, request }) => {
   const qr = qrDialog(page)
   await expect(qr).toBeVisible()
   await expect(qr.locator('.vpn-qr svg')).toBeVisible()
+  await expect(qr.getByRole('heading', { name: 'Key configuration' })).toBeVisible()
   await expect(qr).toContainText('phone')
   await expect(qr).toContainText(ENDPOINT)
   await expect(qr.getByRole('button', { name: 'Close' })).toHaveCount(0)

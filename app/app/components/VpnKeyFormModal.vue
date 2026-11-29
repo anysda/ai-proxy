@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TOKEN_LABEL_NOTE, tokenLabelSchema } from '~/utils/schemas'
+import { tokenLabelSchema } from '~/utils/schemas'
 
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{ busy: boolean, error: string }>()
@@ -53,9 +53,6 @@ function submit() {
             maxlength="40"
             @input="onInput"
           />
-          <template #help>
-            <span class="text-xs text-muted">{{ TOKEN_LABEL_NOTE }}</span>
-          </template>
         </UFormField>
       </form>
     </template>

@@ -3,7 +3,6 @@ import { renderQrSvg } from '~/utils/qr'
 
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{
-  title: string
   label: string
   endpoint: string
   config: string
@@ -21,13 +20,13 @@ watchEffect(() => {
 <template>
   <UModal
     v-model:open="open"
-    :title="props.title"
+    title="Key configuration"
     :close="false"
     :ui="{ content: 'sm:max-w-md' }"
   >
     <template #body>
       <div class="vpn-qr-body">
-        <p class="vpn-qr-name">{{ props.label }}</p>
+        <p class="vpn-qr-name whitespace-pre-wrap">{{ props.label }}</p>
         <p class="vpn-qr-endpoint">{{ props.endpoint }}</p>
         <div
           v-if="props.config"
@@ -36,7 +35,6 @@ watchEffect(() => {
           role="img"
           :aria-label="`QR code for ${props.label}`"
         />
-        <p class="vpn-qr-note">Scan this code with an Xray-compatible app (VLESS Reality).</p>
       </div>
     </template>
   </UModal>

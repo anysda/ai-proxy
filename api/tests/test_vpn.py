@@ -333,13 +333,16 @@ def test_vpn_requires_a_session(tmp_path: Path) -> None:
 
 
 def test_vpn_endpoints_follow_the_panel_contract(vpn_client: TestClient) -> None:
-    created = vpn_client.post("/api/vpn/keys", json={"label": "Laptop"})
+    label = "Сімейний  Ключ.Ёж-1"
+    created = vpn_client.post("/api/vpn/keys", json={"label": label})
     assert created.status_code == 200
     body = created.json()
     assert set(body) == {"key", "config"}
     key = body["key"]
     assert set(key) == {"id", "label", "created_at", "rotated_at"}
+    assert key["label"] == label
     assert body["config"].startswith("vless://")
+    assert body["config"].endswith("#ai-proxy")
 
     listing = vpn_client.get("/api/vpn")
     assert listing.status_code == 200

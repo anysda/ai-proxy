@@ -1322,14 +1322,6 @@ svg.i {
   height: auto;
 }
 
-.vpn-qr-note {
-  max-width: 280px;
-  margin: 0;
-  color: var(--t3);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
 @media (max-width: 720px) {
   .vpn-qr {
     width: min(100%, 280px);

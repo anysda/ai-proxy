@@ -40,7 +40,7 @@ describe('token labels used by the VPN form', () => {
   })
 
   it('rejects characters the API does not accept', () => {
-    expect(labelError('phone/work')).toBe('Use letters, digits, space, - _ .')
+    expect(labelError('phone/work')).toBe('Use Latin or Cyrillic letters, digits, space, - _ .')
   })
 
   it('rejects leading and trailing spaces', () => {

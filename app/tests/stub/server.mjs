@@ -286,10 +286,9 @@ function publicToken(token) {
 }
 
 function validateLabel(label) {
-  if (typeof label !== 'string') return 'Use 1-40 characters: letters, digits, space, - _ .'
-  if (label.length < 1 || label.length > 40) return 'Use 1-40 characters: letters, digits, space, - _ .'
+  if (typeof label !== 'string' || label.length < 1 || label.length > 40) return 'Use 1-40 characters'
   if (label.trim() !== label) return 'No leading or trailing spaces'
-  if (!/^[A-Za-z0-9 ._-]+$/.test(label)) return 'Use letters, digits, space, - _ .'
+  if (!/^[A-Za-z\u0400-\u0481\u048A-\u052F0-9 ._-]+$/u.test(label)) return 'Use Latin or Cyrillic letters, digits, space, - _ .'
   return null
 }
 

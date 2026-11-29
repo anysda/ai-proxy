@@ -37,7 +37,7 @@ const limitReached = computed(() => props.tokens.length >= TOKEN_LIMIT)
         </thead>
         <tbody>
           <tr v-for="token in props.tokens" :key="token.id">
-            <td>{{ token.label }}</td>
+            <td class="whitespace-pre-wrap">{{ token.label }}</td>
             <td class="token-prefix" data-label="Prefix">{{ token.prefix }}</td>
             <td data-label="Created">{{ formatDate(token.created_at) }}</td>
             <td>

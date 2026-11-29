@@ -22,7 +22,7 @@ async function copy() {
     <template #body>
       <div class="space-y-3">
         <div>
-          <p class="text-sm text-muted">{{ props.label }}</p>
+          <p class="text-sm text-muted whitespace-pre-wrap">{{ props.label }}</p>
           <div class="mt-2 flex items-start gap-2">
             <code class="secret-value font-mono">
               {{ props.token }}

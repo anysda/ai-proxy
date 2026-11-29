@@ -17,6 +17,7 @@ describe('tokenLabelSchema', () => {
   it('accepts letters, digits, spaces, dashes, underscores and dots', () => {
     expect(tokenLabelSchema.parse('my laptop')).toBe('my laptop')
     expect(tokenLabelSchema.parse('work-laptop_2.old')).toBe('work-laptop_2.old')
+    expect(tokenLabelSchema.parse('Рабочий  Ноутбук_Ї.Ё')).toBe('Рабочий  Ноутбук_Ї.Ё')
   })
 
   it('accepts a 40 character label', () => {
@@ -32,8 +33,8 @@ describe('tokenLabelSchema', () => {
   })
 
   it('rejects a label with disallowed characters', () => {
-    expect(labelError('bad/name')).toBe('Use letters, digits, space, - _ .')
-    expect(labelError('café')).toBe('Use letters, digits, space, - _ .')
+    expect(labelError('bad/name')).toBe('Use Latin or Cyrillic letters, digits, space, - _ .')
+    expect(labelError('café')).toBe('Use Latin or Cyrillic letters, digits, space, - _ .')
   })
 
   it('rejects leading and trailing spaces', () => {

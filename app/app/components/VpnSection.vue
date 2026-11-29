@@ -38,12 +38,10 @@ function openCreate() {
 }
 
 const qrOpen = ref(false)
-const qrTitle = ref('')
 const qrKey = ref<VpnKey | null>(null)
 const qrConfig = ref('')
 
-function showQr(title: string, value: VpnKeyConfig) {
-  qrTitle.value = title
+function showQr(value: VpnKeyConfig) {
   qrKey.value = value.key
   qrConfig.value = value.config
   qrOpen.value = true
@@ -52,7 +50,7 @@ function showQr(title: string, value: VpnKeyConfig) {
 async function openQr(key: VpnKey) {
   actionError.value = ''
   try {
-    showQr('Key configuration', await api.get(`/api/vpn/keys/${key.id}`, vpnKeyConfigSchema))
+    showQr(await api.get(`/api/vpn/keys/${key.id}`, vpnKeyConfigSchema))
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) return
     actionError.value = errorMessage(error)
@@ -66,7 +64,7 @@ async function submitCreate(label: string) {
   try {
     const value = await api.post('/api/vpn/keys', { label }, vpnKeyConfigSchema)
     createOpen.value = false
-    showQr('Key created', value)
+    showQr(value)
     await load(vpnData.refresh)
   } catch (error) {
     createError.value = errorMessage(error)
@@ -149,7 +147,7 @@ const deleteMessage = computed(
             </thead>
             <tbody>
               <tr v-for="key in keys" :key="key.id">
-                <td>{{ key.label }}</td>
+                <td class="whitespace-pre-wrap">{{ key.label }}</td>
                 <td data-label="Created">{{ formatDate(key.created_at) }}</td>
                 <td>
                   <div class="table-actions">
@@ -176,7 +174,6 @@ const deleteMessage = computed(
     />
     <VpnQrModal
       v-model:open="qrOpen"
-      :title="qrTitle"
       :label="qrKey?.label ?? ''"
       :endpoint="endpoint"
       :config="qrConfig"
