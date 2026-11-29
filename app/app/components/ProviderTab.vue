@@ -8,12 +8,12 @@ const props = defineProps<{ provider: Provider }>()
 const api = useApi()
 const providerData = useProviderData(props.provider)
 
-const { data } = providerData
+const { data: providerView } = providerData
 const loadError = ref('')
-const account = computed(() => providerData.data.value?.account ?? null)
-const tokens = computed(() => providerData.data.value?.tokens ?? [])
+const account = computed(() => providerView.value?.account ?? null)
+const tokens = computed(() => providerView.value?.tokens ?? [])
 const endpoint = computed(() =>
-  providerEndpoint(window.location.origin, props.provider, providerData.data.value?.endpoint)
+  providerEndpoint(window.location.origin, props.provider, providerView.value?.endpoint)
 )
 
 async function load(fetchData: () => Promise<unknown> = providerData.load) {
@@ -29,10 +29,6 @@ async function load(fetchData: () => Promise<unknown> = providerData.load) {
 onMounted(load)
 
 const connectOpen = ref(false)
-
-function openConnect() {
-  connectOpen.value = true
-}
 
 const createOpen = ref(false)
 const createBusy = ref(false)
@@ -155,12 +151,12 @@ const deleteMessage = computed(() => `Delete the token "${deleteToken.value?.lab
       </div>
     </div>
     <p v-if="loadError" role="alert" class="al red">{{ loadError }}</p>
-    <template v-if="data">
+    <template v-if="providerView">
       <div class="provider-grid">
-        <AccountSection :account="account" @connect="openConnect" />
+        <AccountSection :account="account" @connect="connectOpen = true" />
         <EndpointRow :endpoint="endpoint" />
       </div>
-      <UsageSection v-if="account?.status === 'Connected'" :usage="data.usage" />
+      <UsageSection v-if="account?.status === 'Connected'" :usage="providerView.usage" />
       <TokensSection
         :tokens="tokens"
         @create="openCreate"

@@ -19,12 +19,11 @@ const target = ref<HTMLElement>()
 const pasteArea = ref<HTMLTextAreaElement>()
 const connection = ref<'connecting' | 'connected' | 'lost'>('connecting')
 let client: import('@novnc/novnc/lib/rfb').default | null = null
-let generation = 0
+let connectionAttemptId = 0
 let pasteTimer: ReturnType<typeof setTimeout> | null = null
 let pendingRemoteText = ''
 let retryTimer: ReturnType<typeof setTimeout> | null = null
-let connectAttempts = 0
-let established = false
+let handshakeRetries = 0
 let closing = false
 
 function clearRetryTimer() {
@@ -33,23 +32,19 @@ function clearRetryTimer() {
   retryTimer = null
 }
 
-function scheduleConnect(run: number) {
-  if (closing || run !== generation) return
-  if (connectAttempts >= CONNECT_ATTEMPTS) {
-    setConnection('lost')
+function scheduleConnect(attemptId: number) {
+  if (closing || attemptId !== connectionAttemptId) return
+  if (handshakeRetries >= CONNECT_ATTEMPTS) {
+    connection.value = 'lost'
     return
   }
-  connectAttempts += 1
-  setConnection('connecting')
+  handshakeRetries += 1
+  connection.value = 'connecting'
   clearRetryTimer()
   retryTimer = setTimeout(() => {
     retryTimer = null
     if (!closing) void connect()
   }, CONNECT_RETRY_MS)
-}
-
-function setConnection(value: 'connecting' | 'connected' | 'lost') {
-  connection.value = value
 }
 
 async function copyRemoteText(text: string) {
@@ -133,13 +128,12 @@ function onKeyDown(event: KeyboardEvent) {
 }
 
 async function connect() {
-  const run = ++generation
+  const attemptId = ++connectionAttemptId
   const previous = client
   client = null
-  established = false
   previous?.disconnect()
   clearRetryTimer()
-  setConnection('connecting')
+  connection.value = 'connecting'
   await nextTick()
 
   try {
@@ -148,42 +142,46 @@ async function connect() {
     // noVNC is CommonJS; Nuxt's dynamic-import interop can nest its default export.
     const wrapped = module.default as unknown as { default?: typeof module.default }
     const RFB = wrapped.default ?? module.default
-    if (run !== generation || !target.value) return
+    if (attemptId !== connectionAttemptId || !target.value) return
 
-    const next = new RFB(target.value, url)
-    client = next
-    next.background = '#ffffff'
-    next.scaleViewport = true
-    next.clipViewport = false
-    next.dragViewport = false
-    next.resizeSession = false
-    next.showDotCursor = false
-    next.qualityLevel = 6
-    next.compressionLevel = 2
-    next.addEventListener('clipboard', onRemoteClipboard)
-    next.addEventListener('connect', () => {
-      if (run !== generation || client !== next) return
-      connectAttempts = 0
-      established = true
-      setConnection('connected')
+    const rfb = new RFB(target.value, url)
+    client = rfb
+    rfb.background = '#ffffff'
+    rfb.scaleViewport = true
+    rfb.clipViewport = false
+    rfb.dragViewport = false
+    rfb.resizeSession = false
+    rfb.showDotCursor = false
+    rfb.qualityLevel = 6
+    rfb.compressionLevel = 2
+    rfb.addEventListener('clipboard', onRemoteClipboard)
+    rfb.addEventListener('connect', () => {
+      if (attemptId !== connectionAttemptId || client !== rfb) return
+      handshakeRetries = 0
+      connection.value = 'connected'
       // A late handshake must not take the Enter key from the address bar.
-      if (props.active && document.activeElement === document.body) next.focus()
+      if (props.active && document.activeElement === document.body) rfb.focus()
     })
-    next.addEventListener('disconnect', () => {
-      if (run !== generation || client !== next) return
+    rfb.addEventListener('disconnect', () => {
+      if (attemptId !== connectionAttemptId || client !== rfb) return
       // A connection that used to work is reported to the owner instead of
       // retrying forever; only the initial handshake gets the retry window.
-      if (established) setConnection('lost')
-      else scheduleConnect(run)
+      if (connection.value === 'connected') connection.value = 'lost'
+      else scheduleConnect(attemptId)
     })
   } catch {
-    scheduleConnect(run)
+    scheduleConnect(attemptId)
   }
+}
+
+function retryConnection() {
+  handshakeRetries = 0
+  void connect()
 }
 
 function disconnect() {
   closing = true
-  generation += 1
+  connectionAttemptId += 1
   clearPasteTimer()
   clearRetryTimer()
   const current = client
@@ -224,7 +222,7 @@ onBeforeUnmount(() => {
       <template v-else>
         <UIcon name="i-lucide-unplug" class="size-5 text-dimmed" aria-hidden="true" />
         <p>Connection lost</p>
-        <UButton class="pill" label="Retry" @click="connect" />
+        <UButton class="pill" label="Retry" @click="retryConnection" />
       </template>
     </div>
   </div>

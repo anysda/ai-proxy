@@ -4,7 +4,7 @@ export function usePanelBrowser() {
   const api = useApi()
   const session = useSession()
   const route = useRoute()
-  const present = ref(true)
+  const documentActive = ref(true)
   const browser = ref<BrowserState>({ state: 'stopped', stream_url: '', generation: 0 })
   const phase = ref<'starting' | 'running' | 'ended'>('starting')
   const documentId = ref<string | null>(null)
@@ -19,7 +19,7 @@ export function usePanelBrowser() {
     }
   }
 
-  watch(() => present.value && session.value === true, enabled => {
+  watch(() => documentActive.value && session.value === true, enabled => {
     if (enabled) {
       phase.value = 'starting'
       documentId.value = crypto.randomUUID()
@@ -46,12 +46,13 @@ export function usePanelBrowser() {
   })
   function hide() {
     release()
-    present.value = false
+    documentActive.value = false
   }
-  function show() { present.value = true }
+  function show() { documentActive.value = true }
   window.addEventListener('pagehide', hide)
   window.addEventListener('pageshow', show)
   onBeforeUnmount(() => {
+    release()
     window.removeEventListener('pagehide', hide)
     window.removeEventListener('pageshow', show)
   })

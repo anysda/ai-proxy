@@ -17,21 +17,13 @@ const signInViewport = inject(signInViewportKey)!
 const viewport = useTemplateRef<HTMLElement>('viewport')
 watch(viewport, element => { signInViewport.value = element }, { flush: 'sync' })
 const api = useApi()
-const phase = ref<'starting' | 'streaming' | 'error'>('starting')
+const phase = ref<'starting' | 'streaming' | 'error' | 'expired'>('starting')
 const errorText = ref('')
-const expired = ref(false)
-const failed = ref(false)
-const streamUrl = ref('')
-const state = ref('')
-const browserGeneration = ref(0)
-
-const streaming = computed(
-  () => phase.value === 'streaming' && !expired.value && !failed.value && streamUrl.value !== ''
-)
+let flowState = ''
 
 let statusTimer: ReturnType<typeof setInterval> | null = null
 let expiryTimer: ReturnType<typeof setTimeout> | null = null
-let generation = 0
+let currentFlowId = 0
 let active = false
 let stopped = false
 let provider: Provider = props.provider
@@ -58,16 +50,12 @@ function cancelFlow(owner: Provider, flowState: string) {
 function stopFlow() {
   if (stopped) return
   stopped = true
-  if (state.value) cancelFlow(provider, state.value)
+  if (flowState) cancelFlow(provider, flowState)
 }
 
 function fail(reason: unknown) {
-  if (statusTimer !== null) {
-    clearInterval(statusTimer)
-    statusTimer = null
-  }
+  clearTimers()
   phase.value = 'error'
-  failed.value = true
   errorText.value = errorMessage(reason)
   stopFlow()
 }
@@ -84,45 +72,41 @@ function finish() {
   open.value = false
 }
 
-function onExpired(run: number) {
-  if (run !== generation || !active) return
-  if (statusTimer !== null) {
-    clearInterval(statusTimer)
-    statusTimer = null
-  }
-  expired.value = true
+function onExpired(flowId: number) {
+  if (flowId !== currentFlowId || !active) return
+  clearTimers()
+  phase.value = 'expired'
   stopFlow()
 }
 
-async function pollStatus(run: number) {
-  if (run !== generation || !active || failed.value || expired.value) return
+async function pollStatus(flowId: number) {
+  if (flowId !== currentFlowId || !active || stopped) return
   try {
     const { status, message } = await api.post(
-      `/api/providers/${provider}/oauth/status`, { state: state.value },
+      `/api/providers/${provider}/oauth/status`, { state: flowState },
       oauthStatusSchema
     )
-    if (run !== generation || !active || failed.value || expired.value) return
+    if (flowId !== currentFlowId || !active || stopped) return
     if (status === 'done') {
       finish()
     } else if (status === 'error') {
       fail(new ApiError(0, 'oauth_error', message || 'Sign-in failed'))
     }
   } catch (error) {
-    if (run !== generation || !active || stopped) return
+    if (flowId !== currentFlowId || !active || stopped) return
     if (error instanceof ApiError && error.status >= 400 && error.status < 500) fail(error)
     // Poll failures are transient; the expiry timer bounds the wait.
   }
 }
 
-async function waitForStream(run: number) {
+async function waitForStream(flowId: number, expectedGeneration: number) {
   for (let attempt = 0; attempt < STREAM_POLL_ATTEMPTS; attempt++) {
-    if (run !== generation || !active || failed.value || expired.value) return
+    if (flowId !== currentFlowId || !active || stopped) return
     try {
       const browser = await api.get('/api/browser', browserStateSchema)
-      if (run !== generation || !active || stopped || failed.value || expired.value) return
+      if (flowId !== currentFlowId || !active || stopped) return
       if (browser.state === 'running' && browser.stream_url) {
-        streamUrl.value = browser.stream_url
-        if (browser.generation !== browserGeneration.value) {
+        if (browser.generation !== expectedGeneration) {
           fail(new Error('Sign-in session ended'))
           return
         }
@@ -138,27 +122,22 @@ async function waitForStream(run: number) {
     }
     await delay(STREAM_POLL_MS)
   }
-  if (run !== generation || !active || failed.value || expired.value) return
+  if (flowId !== currentFlowId || !active || stopped) return
   fail(new ApiError(0, 'browser_timeout', 'The browser did not start'))
 }
 
 async function begin() {
   clearTimers()
-  generation += 1
-  const run = generation
+  const flowId = ++currentFlowId
   const owner = props.provider
   provider = owner
   active = true
   stopped = false
   phase.value = 'starting'
   errorText.value = ''
-  expired.value = false
-  failed.value = false
-  streamUrl.value = ''
-  state.value = ''
-  browserGeneration.value = 0
+  flowState = ''
 
-  expiryTimer = setTimeout(() => onExpired(run), EXPIRY_MS)
+  expiryTimer = setTimeout(() => onExpired(flowId), EXPIRY_MS)
 
   try {
     const started = await api.post(
@@ -166,17 +145,16 @@ async function begin() {
       {},
       oauthStartSchema
     )
-    if (run !== generation || stopped) {
+    if (flowId !== currentFlowId || stopped) {
       cancelFlow(owner, started.state)
       return
     }
-    browserGeneration.value = started.generation
-    state.value = started.state
-    statusTimer = setInterval(() => void pollStatus(run), STATUS_POLL_MS)
-    void pollStatus(run)
-    await waitForStream(run)
+    flowState = started.state
+    statusTimer = setInterval(() => void pollStatus(flowId), STATUS_POLL_MS)
+    void pollStatus(flowId)
+    await waitForStream(flowId, started.generation)
   } catch (error) {
-    if (run !== generation) return
+    if (flowId !== currentFlowId) return
     fail(error)
   }
 }
@@ -194,11 +172,6 @@ onMounted(() => {
   window.addEventListener('keydown', onKeydown, true)
   window.addEventListener('pagehide', stopFlow)
 })
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown, true)
-  window.removeEventListener('pagehide', stopFlow)
-})
-
 watch(
   open,
   (isOpen) => {
@@ -215,6 +188,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('pagehide', stopFlow)
   clearTimers()
   if (!active) return
   active = false
@@ -230,10 +205,10 @@ onBeforeUnmount(() => {
     :ui="{ content: 'browser-frame sm:max-w-4xl divide-y-0 ring-0 outline-none', body: 'p-0' }"
   >
     <template #body>
-      <div v-if="streaming" ref="viewport" class="browser-stage" />
+      <div v-if="phase === 'streaming'" ref="viewport" class="browser-stage" />
       <div v-else class="browser-stage">
         <div class="browser-center">
-          <template v-if="expired">
+          <template v-if="phase === 'expired'">
             <p class="connect-note">Link expired, start again</p>
             <UButton class="pill" label="Try again" @click="begin" />
           </template>

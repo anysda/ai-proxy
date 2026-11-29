@@ -280,7 +280,7 @@ class BrowserManager:
             try:
                 if self._popup_monitor is None:
                     self._popup_monitor = self._cdp.monitor_popups(self._open_linked_tab)
-                flow.panel_tabs = self._current()
+                flow.panel_tabs = self._tab_view()
                 target = self._cdp.create_oauth_target()
                 self._popup_monitor.track_family(target)
                 self._cdp.navigate_target(target, url)
@@ -379,28 +379,28 @@ class BrowserManager:
 
     def tabs(self) -> TabsView:
         with self._lock:
-            return self._current()
+            return self._tab_view()
 
     def create_tab(self, url: str) -> TabsView:
         with self._lock:
             self._require_panel_control()
-            existing = {tab.id for tab in self._current().tabs}
+            existing = {tab.id for tab in self._tab_view().tabs}
             tab_id = self._open_window(url, existing)
             self._call(self._cdp.activate_target, tab_id)
-            return self._current()
+            return self._tab_view()
 
     def activate_tab(self, tab_id: str) -> TabsView:
         with self._lock:
             self._require_panel_control()
-            if not any(tab.id == tab_id for tab in self._current().tabs):
+            if not any(tab.id == tab_id for tab in self._tab_view().tabs):
                 raise InvalidTab("the tab is not open")
             self._call(self._cdp.activate_target, tab_id)
-            return self._current()
+            return self._tab_view()
 
     def close_tab(self, tab_id: str) -> TabsView:
         with self._lock:
             self._require_panel_control()
-            view = self._current()
+            view = self._tab_view()
             if not any(tab.id == tab_id for tab in view.tabs):
                 raise InvalidTab("the tab is not open")
             if len(view.tabs) == 1:
@@ -410,7 +410,7 @@ class BrowserManager:
             # Chrome acknowledges the close before removing the target from its list.
             deadline = self._clock.now() + TAB_TIMEOUT_SECONDS
             while True:
-                view = self._current()
+                view = self._tab_view()
                 if not any(tab.id == tab_id for tab in view.tabs):
                     return view
                 if self._clock.now() >= deadline:
@@ -421,22 +421,21 @@ class BrowserManager:
         """Open a new app window at ``url`` and close the previously active one."""
         with self._lock:
             self._require_panel_control()
-            view = self._current()
+            view = self._tab_view()
             previous = view.active
             self._open_window(url, {tab.id for tab in view.tabs})
             if previous is not None:
                 self._call(self._cdp.close_target, previous)
-                self._order = [item for item in self._order if item != previous]
-            return self._current(frozenset() if previous is None else frozenset({previous}))
+            return self._tab_view(closing_tab_id=previous)
 
     def update_active_page(self, action: PageAction) -> TabsView:
         with self._lock:
             self._require_panel_control()
-            view = self._current()
+            view = self._tab_view()
             if view.active is None:
                 raise InvalidTab("no tab is open")
             self._call(lambda tab_id: self._cdp.update_page(tab_id, action), view.active)
-            return self._current()
+            return self._tab_view()
 
     # -- Heartbeat -----------------------------------------------------
 
@@ -468,18 +467,15 @@ class BrowserManager:
 
     # -- Internals -----------------------------------------------------
 
-    def _current(self, exclude: frozenset[str] = frozenset()) -> TabsView:
+    def _tab_view(self, closing_tab_id: str | None = None) -> TabsView:
         # New native popups may already appear in /json/list before the opener
         # event arrives. Never expose their URL/title in a heartbeat response.
         if self._oauth and self._oauth.panel_tabs is not None:
             return self._oauth.panel_tabs
-        visible = [tab for tab in self._targets() if tab.id not in exclude]
-        ids = [tab.id for tab in visible]
-        self._order = [item for item in self._order if item in ids]
-        self._order.extend(item for item in ids if item not in self._order)
-        by_id = {tab.id: tab for tab in visible}
-        tabs = tuple(by_id[item] for item in self._order)
-        return TabsView(active=visible[0].id if visible else None, tabs=tabs)
+        visible = {tab.id: tab for tab in self._targets() if tab.id != closing_tab_id}
+        self._order = [tab_id for tab_id in self._order if tab_id in visible]
+        self._order.extend(tab_id for tab_id in visible if tab_id not in self._order)
+        return TabsView(active=next(iter(visible), None), tabs=tuple(visible[tab_id] for tab_id in self._order))
 
     def _require_panel_control(self) -> None:
         if self._oauth is not None:
@@ -519,7 +515,7 @@ class BrowserManager:
             with self._lock:
                 if source in self._oauth_targets():
                     self._call(lambda target: self._cdp.navigate_target(target, url), source)
-                elif any(tab.id == source for tab in self._current().tabs):
+                elif any(tab.id == source for tab in self._tab_view().tabs):
                     self.create_tab(url)
         except (BrowserError, InvalidUrl) as exc:
             LOGGER.warning("linked tab was not opened: %s", type(exc).__name__)
