@@ -128,6 +128,7 @@ children+=("$!")
 # Load the bridge alongside Chrome. Its listener remains the API readiness signal,
 # so bind only after Chrome has a visible window on this private display.
 /usr/bin/python3 - --heartbeat=30 "$INTERFACE:$WEBSOCKET_PORT" "$INTERFACE:$VNC_PORT" <<'PY' &
+import multiprocessing
 import subprocess
 import sys
 import time
@@ -144,6 +145,8 @@ while subprocess.run(
     time.sleep(0.05)
 # Window mapping may reposition the pointer; park it before accepting viewer input.
 subprocess.run(["xdotool", "mousemove", "1279", "799"], check=True)
+# Python 3.14 defaults to forkserver, which cannot import this stdin entry point.
+multiprocessing.set_start_method("fork")
 websockify_init()
 PY
 children+=("$!")

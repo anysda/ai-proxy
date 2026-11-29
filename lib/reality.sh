@@ -130,7 +130,8 @@ aip_reality_validate_config() {
     aip_fail "xray rejected the rendered Reality config $config" \
       "check the config renderer in the API and run ./install.sh again"
   fi
-  aip_log "Reality config validated with $("$AIP_XRAY_BIN" version 2>/dev/null | head -n 1)"
+  # Consume the full output so the version probe cannot SIGPIPE and trigger rollback.
+  aip_log "Reality config validated with $("$AIP_XRAY_BIN" version 2>/dev/null | sed -n '1p')"
 }
 
 aip_step_reality() {

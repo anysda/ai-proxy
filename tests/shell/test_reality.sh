@@ -40,6 +40,9 @@ cat > "$AIP_OPT/bin/xray" <<'STUB'
 case "${1:-}" in
   version)
     printf 'Xray 26.11.9 (Xray, Penetrates Everything.) 676eaf6\n'
+    if [ "${AIP_XRAY_TEST_LONG_VERSION:-0}" = 1 ]; then
+      dd if=/dev/zero bs=65536 count=4 status=none | tr '\000' x
+    fi
     ;;
   x25519)
     printf 'PrivateKey: iHKCbyFASeR4_O0MptGelIlqB2KGZE6OWG5ksuNHeHg\n'
@@ -125,6 +128,12 @@ AIP_XRAY_BIN="$AIP_OPT/bin/xray"
 # --- rendered config --------------------------------------------------------
 printf '{"log": {"loglevel": "warning"}}\n' > "$AIP_REALITY_CONFIG"
 assert_rc 0 "xray accepts the rendered config" aip_reality_validate_config
+version_log="$(
+  trap 'printf "unexpected ERR trap\n" >&2' ERR
+  AIP_XRAY_TEST_LONG_VERSION=1 aip_reality_validate_config 2>&1
+)"
+assert_contains "$version_log" "validated with Xray 26.11.9" "validation reports the first version line"
+assert_not_contains "$version_log" "unexpected ERR trap" "a large version output cannot trigger the ERR trap"
 AIP_XRAY_TEST_REJECT_CONFIG=1
 export AIP_XRAY_TEST_REJECT_CONFIG
 config_rc=0
