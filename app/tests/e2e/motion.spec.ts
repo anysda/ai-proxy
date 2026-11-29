@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { resetStub, signIn } from './helpers'
 
 const EASE = 'cubic-bezier(0.23, 1, 0.32, 1)'
@@ -27,28 +27,39 @@ function transitionOf(list: Transition[], property: string): Transition {
   return found!
 }
 
-/** Captures animations produced by a real pointer/keyboard interaction. */
-async function motionSnapshot(target: Locator) {
-  return target.evaluate((element) => {
-    const style = getComputedStyle(element)
-    return {
-      transform: style.transform,
-      motions: element.getAnimations().map((animation) => {
-        const timing = animation.effect?.getTiming()
-        return {
-          name: animation instanceof CSSAnimation ? animation.animationName : '',
-          property: animation instanceof CSSTransition ? animation.transitionProperty : '',
-          playState: animation.playState,
-          duration: timing?.duration,
-          easing: timing?.easing,
-          frames: animation.effect instanceof KeyframeEffect ? animation.effect.getKeyframes() : []
-        }
-      })
-    }
-  })
+/** Arm in the document before the input; teleported surfaces need not exist yet. */
+async function observeMotion(page: Page, target: Locator | string, name: string) {
+  const node = typeof target === 'string' ? target : await target.elementHandle()
+  const observation = await page.evaluateHandle(({ node, name }) => {
+    const type = name === 'transform' ? 'transitionstart' : 'animationstart'
+    const snapshot = (element: Element) => ({
+      transform: getComputedStyle(element).transform,
+      motions: element.getAnimations().map((animation) => ({
+        name: animation instanceof CSSAnimation ? animation.animationName : '',
+        property: animation instanceof CSSTransition ? animation.transitionProperty : '',
+        playState: animation.playState,
+        duration: animation.effect?.getTiming().duration,
+        easing: animation.effect?.getTiming().easing,
+        frames: animation.effect instanceof KeyframeEffect ? animation.effect.getKeyframes() : []
+      }))
+    })
+    const result = new Promise<ReturnType<typeof snapshot>>((resolve) => {
+      const capture = (event: Event) => {
+        const element = event.target
+        if (!(element instanceof Element) || (typeof node === 'string' ? !element.matches(node) : element !== node)) return
+        if ((event instanceof AnimationEvent ? event.animationName : (event as TransitionEvent).propertyName) !== name) return
+        document.removeEventListener(type, capture, true)
+        resolve(snapshot(element))
+      }
+      document.addEventListener(type, capture, true)
+    })
+    // A handle to the container acknowledges registration without awaiting the event.
+    return { result }
+  }, { node, name })
+  return () => observation.evaluate(observer => observer.result)
 }
 
-type MotionSnapshot = Awaited<ReturnType<typeof motionSnapshot>>
+type MotionSnapshot = Awaited<ReturnType<Awaited<ReturnType<typeof observeMotion>>>>
 
 function runningMotion(snapshot: MotionSnapshot, name: string) {
   const motion = snapshot.motions.find((entry) => entry.name === name)
@@ -86,14 +97,16 @@ test('press starts 160 ms pill and account transitions while colors keep their o
   expect(transitionOf(list, 'border-color').duration).toBe('0.25s')
 
   await pill.hover()
+  const press = await observeMotion(page, pill, 'transform')
   await page.mouse.down()
-  expect(runningTransform(await motionSnapshot(pill)).frames.at(-1)?.transform).toBe('scale(0.97)')
+  expect(runningTransform(await press()).frames.at(-1)?.transform).toBe('scale(0.97)')
   await page.mouse.up()
 
   const account = page.getByRole('button', { name: 'Account menu @admin' })
   await account.hover()
+  const accountPress = await observeMotion(page, account, 'transform')
   await page.mouse.down()
-  expect(runningTransform(await motionSnapshot(account)).frames.at(-1)?.transform).toBe('scale(0.96)')
+  expect(runningTransform(await accountPress()).frames.at(-1)?.transform).toBe('scale(0.96)')
   await page.mouse.up()
   await page.keyboard.press('Escape')
 })
@@ -101,13 +114,15 @@ test('press starts 160 ms pill and account transitions while colors keep their o
 test('hover starts real card and pill-icon transform transitions', async ({ page }) => {
   await signIn(page)
   const card = page.locator('.provider-card')
+  const lift = await observeMotion(page, card, 'transform')
   await card.hover()
-  expect(runningTransform(await motionSnapshot(card)).frames.at(-1)?.transform).toBe('translateY(-1px)')
+  expect(runningTransform(await lift()).frames.at(-1)?.transform).toBe('translateY(-1px)')
 
   const create = page.getByRole('button', { name: 'New token' })
   const icon = create.locator('svg, .iconify').first()
+  const nudge = await observeMotion(page, icon, 'transform')
   await create.hover()
-  const iconMotion = runningTransform(await motionSnapshot(icon))
+  const iconMotion = runningTransform(await nudge())
   expect(iconMotion.frames.at(-1)?.transform).toBe('translate(1px) scale(1.06)')
 })
 
@@ -121,32 +136,41 @@ test('desktop pill travels between links and incoming cards rise into view', asy
   await expect(page.locator('.tabs a.on')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   for (const name of ['OpenAI', 'Browser', 'VPN']) {
     const link = page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name })
-    const start = (await pill.boundingBox())!
-    const end = (await link.boundingBox())!
-    const [frames] = await Promise.all([
-      link.evaluate(target => new Promise<{ x: number, y: number, opacity: number }[]>(resolve => {
-        const frames: { x: number, y: number, opacity: number }[] = []
-        const path = target.getAttribute('href')
-        const sample = () => {
-          const pill = document.querySelector('.tab-indicator')!
+    // signIn navigates from VPN to Anthropic; visibility alone is not settlement.
+    await expect.poll(() => pill.evaluate(element => {
+      const rect = element.getBoundingClientRect()
+      const active = document.querySelector('.tabs a.on')!.getBoundingClientRect()
+      return element.getAnimations().length === 0 && Math.abs(active.x - rect.x) < 1 && Math.abs(active.width - rect.width) < 1
+    })).toBe(true)
+    const observation = await link.evaluateHandle(target => {
+      const path = target.getAttribute('href')
+      const frames: { x: number, y: number, opacity: number }[] = []
+      const result = new Promise<typeof frames>(resolve => {
+        function sample() {
+          // The Browser layout replaces the header; never sample a detached pill.
+          const pill = document.querySelector('.tab-indicator')
           const active = document.querySelector('.tabs a[aria-current="page"]')
           const card = document.querySelector('main .card')
-          const arrived = active?.getAttribute('href') === path
-          const rect = pill.getBoundingClientRect()
-          const opacity = arrived && card ? Number(getComputedStyle(card).opacity) : -1
-          frames.push({ x: rect.x, y: arrived && card ? card.getBoundingClientRect().y : -1, opacity })
-          if (arrived && Math.abs(rect.x - active!.getBoundingClientRect().x) < 1
-            && (path?.endsWith('/browser') || opacity === 1)) resolve(frames)
-          else requestAnimationFrame(sample)
+          const rect = pill?.getBoundingClientRect()
+          if (rect?.width && active) {
+            const arrived = active.getAttribute('href') === path
+            const end = active.getBoundingClientRect()
+            const opacity = arrived && card ? Number(getComputedStyle(card).opacity) : -1
+            frames.push({ x: rect.x, y: arrived && card ? card.getBoundingClientRect().y : -1, opacity })
+            if (arrived && !pill!.getAnimations().length && Math.abs(rect.x - end.x) < 1 && Math.abs(rect.width - end.width) < 1
+              && (path?.endsWith('/browser') || opacity === 1)) return resolve(frames)
+          }
+          requestAnimationFrame(sample)
         }
-        target.addEventListener('click', () => requestAnimationFrame(sample), { once: true })
-      })),
-      link.click()
-    ])
-    expect(frames.some(({ x }) => x > Math.min(start.x, end.x) + 2 && x < Math.max(start.x, end.x) - 2)).toBe(true)
-    const final = (await pill.boundingBox())!
-    expect(Math.abs(final.x - end.x)).toBeLessThan(1)
-    await expect.poll(async () => Math.abs((await pill.boundingBox())!.width - end.width)).toBeLessThan(1)
+        target.addEventListener('click', sample, { capture: true, once: true })
+      })
+      return { result }
+    })
+    await link.click()
+    const frames = await observation.evaluate(observer => observer.result)
+    const start = frames[0]!.x
+    const end = (await link.boundingBox())!.x
+    expect(frames.some(({ x }) => x > Math.min(start, end) + 2 && x < Math.max(start, end) - 2), `${name}: ${frames.map(f => f.x)}`).toBe(true)
     if (name !== 'Browser') {
       expect(frames.some(({ y, opacity }) => opacity > 0 && opacity < 1 && y > frames.at(-1)!.y + 1)).toBe(true)
     }
@@ -156,31 +180,38 @@ test('desktop pill travels between links and incoming cards rise into view', asy
 test('dropdown, dialog and toast run matching open and close animations', async ({ page }) => {
   await signIn(page)
   const account = page.getByRole('button', { name: 'Account menu @admin' })
+  const menuIn = await observeMotion(page, '[role=menu]', 'scale-in')
   await account.click()
   const menu = page.getByRole('menu')
-  runningMotion(await motionSnapshot(menu), 'scale-in')
+  runningMotion(await menuIn(), 'scale-in')
+  const menuOut = await observeMotion(page, '[role=menu]', 'scale-out')
   await page.keyboard.press('Escape')
-  runningMotion(await motionSnapshot(menu), 'scale-out')
+  runningMotion(await menuOut(), 'scale-out')
   await expect(menu).toBeHidden()
 
   await account.click()
+  const dialogIn = await observeMotion(page, '[role=dialog]', 'scale-in')
   await page.getByRole('menuitem', { name: 'Change password' }).click()
   const dialog = page.getByRole('dialog')
-  runningMotion(await motionSnapshot(dialog), 'scale-in')
+  runningMotion(await dialogIn(), 'scale-in')
+  const dialogOut = await observeMotion(page, '[role=dialog]', 'scale-out')
   await page.keyboard.press('Escape')
-  runningMotion(await motionSnapshot(dialog), 'scale-out')
+  runningMotion(await dialogOut(), 'scale-out')
   await expect(dialog).toBeHidden()
 
+  const toastIn = await observeMotion(page, '[data-slot=viewport] > li', 'scale-in')
   await page.getByRole('button', { name: 'Copy' }).click()
   const toast = page.locator('[data-slot="viewport"] > li').filter({ hasText: 'Copied' })
-  runningMotion(await motionSnapshot(toast), 'scale-in')
+  runningMotion(await toastIn(), 'scale-in')
 
   const close = toast.getByRole('button', { name: 'Close' })
   await close.hover()
+  const closePress = await observeMotion(page, close, 'transform')
   await page.mouse.down()
-  expect(runningTransform(await motionSnapshot(close)).frames.at(-1)?.transform).toBe('scale(0.9)')
+  expect(runningTransform(await closePress()).frames.at(-1)?.transform).toBe('scale(0.9)')
+  const toastOut = await observeMotion(page, '[data-slot=viewport] > li', 'scale-out')
   await page.mouse.up()
-  runningMotion(await motionSnapshot(toast), 'scale-out')
+  runningMotion(await toastOut(), 'scale-out')
   await expect(toast).toBeHidden()
 })
 
@@ -209,28 +240,29 @@ test('reduced motion keeps fades but removes pointer transforms', async ({ page 
   await page.mouse.up()
 
   const account = page.getByRole('button', { name: 'Account menu @admin' })
+  const menuIn = await observeMotion(page, '[role=menu]', 'scale-in')
   await account.hover()
   await page.mouse.down()
   await expect(account).toHaveCSS('transform', 'none')
   await page.mouse.up()
-  const menu = page.getByRole('menu')
-  const snapshot = await motionSnapshot(menu)
+  const snapshot = await menuIn()
   expect(snapshot.transform).toBe('none')
   const fade = runningMotion(snapshot, 'scale-in')
   expect(fade.frames[0]?.opacity).toBe('0')
   expect(fade.frames.at(-1)?.opacity).toBe('1')
   await page.keyboard.press('Escape')
 
+  const routeIn = await observeMotion(page, 'main.tab.on', 'tfade')
   await page.getByRole('link', { name: 'OpenAI' }).click()
   await expect(page).toHaveURL(/\/panel\/openai$/)
   const main = page.locator('main.tab.on')
   await expect(main.getByRole('heading', { name: 'OpenAI', exact: true })).toBeVisible()
-  const route = await motionSnapshot(main)
+  const route = await routeIn()
   expect(route.transform).toBe('none')
   expect(route.motions.some((motion) => motion.name === 'tfade' && motion.playState === 'running')).toBe(true)
   const active = await page.getByRole('link', { name: 'OpenAI' }).boundingBox()
   const indicator = page.locator('.tab-indicator')
   expect(Math.abs((await indicator.boundingBox())!.x - active!.x)).toBeLessThan(1)
-  expect((await motionSnapshot(indicator)).motions).toHaveLength(0)
+  expect(await indicator.evaluate(element => element.getAnimations().length)).toBe(0)
   await expect(card).toHaveCSS('translate', 'none')
 })

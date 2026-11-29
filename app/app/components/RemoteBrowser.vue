@@ -166,7 +166,8 @@ async function connect() {
       connectAttempts = 0
       established = true
       setConnection('connected')
-      next.focus()
+      // A late handshake must not take the Enter key from the address bar.
+      if (document.activeElement === document.body) next.focus()
     })
     next.addEventListener('disconnect', () => {
       if (run !== generation || client !== next) return
