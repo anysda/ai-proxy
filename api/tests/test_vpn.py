@@ -280,7 +280,7 @@ def test_render_xray_config_is_deterministic() -> None:
     document = json.loads(first)
     assert document["inbounds"][0]["settings"]["clients"] == [{"id": "one"}, {"id": "two"}]
     assert document["dns"]["queryStrategy"] == "UseIPv4"
-    assert document["outbounds"][0]["settings"]["sockopt"]["domainStrategy"] == "UseIPv4"
+    assert document["outbounds"][0]["settings"]["targetStrategy"] == "ForceIPv4"
 
 
 def test_render_vless_link_carries_the_server_parameters() -> None:
@@ -291,7 +291,7 @@ def test_render_vless_link_carries_the_server_parameters() -> None:
     assert link == (
         "vless://0b2f4d0e-0000-4000-8000-000000000001@203.0.113.7:443?"
         "encryption=none&security=reality&sni=www.nvidia.com"
-        f"&fp=chrome&pbk={SERVER_PUBLIC_KEY}&sid={SHORT_ID}&type=tcp#ai-proxy"
+        f"&fp=chrome&pbk={SERVER_PUBLIC_KEY}&sid={SHORT_ID}&support-x25519mlkem768=1&type=tcp#ai-proxy"
     )
 
 

@@ -33,9 +33,6 @@ LOGGER = logging.getLogger("ai_proxy_api.vpn")
 KEY_LIMIT = 10
 UNAVAILABLE = "The VPN service is unavailable."
 LIMIT_REACHED = "Limit reached (10)"
-# Plain VLESS over Reality: XTLS Vision is deliberately off because several
-# Android clients (the owner's included) connect but drop traffic when they do
-# not implement the flow correctly. Encryption comes from TLS, not from Vision.
 FINGERPRINT = "chrome"
 SERVER_FRAGMENT = "ai-proxy"
 SHORT_ID_LENGTH = 16
@@ -139,7 +136,7 @@ def render_xray_config(server: RealityServer, uuids: Iterable[str]) -> str:
             }
         ],
         "outbounds": [
-            {"tag": "direct", "protocol": "freedom", "settings": {"sockopt": {"domainStrategy": "UseIPv4"}}},
+            {"tag": "direct", "protocol": "freedom", "settings": {"targetStrategy": "ForceIPv4"}},
             {"tag": "block", "protocol": "blackhole"},
         ],
         "routing": {
@@ -175,6 +172,8 @@ def render_vless_link(server: RealityServer, ip: str, key_uuid: str) -> str:
             f"fp={FINGERPRINT}",
             f"pbk={quote(server.public_key, safe='')}",
             f"sid={server.short_id}",
+            # Mihomo otherwise strips the hybrid key share for compatibility with old Reality servers.
+            "support-x25519mlkem768=1",
             "type=tcp",
         )
     )
