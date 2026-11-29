@@ -111,11 +111,14 @@ test('closing the sign-in window preserves existing tabs and focus', async ({ pa
   const created = await page.request.post('/api/browser/tabs', { data: { url: 'https://example.org/work' } })
   expect(created.ok()).toBe(true)
   const before = await stubState(request)
+  const canvas = page.getByTestId('remote-browser-screen').locator('canvas')
+  const originalCanvas = await canvas.evaluateHandle(element => element)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 
   const dialog = page.getByRole('dialog')
   await expectLiveStream(dialog)
   await expectWebsiteOnly(dialog)
+  expect(await canvas.evaluate((element, original) => element === original, originalCanvas)).toBe(true)
 
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()

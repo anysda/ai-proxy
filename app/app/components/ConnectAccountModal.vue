@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { signInViewportKey } from '~/utils/signInViewport'
 import type { Provider } from '~/utils/schemas'
 import { ApiError, errorMessage } from '~/utils/api'
 import { browserStateSchema, oauthStartSchema, oauthStatusSchema } from '~/utils/schemas'
@@ -12,6 +13,9 @@ const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{ provider: Provider }>()
 const emit = defineEmits<{ done: [] }>()
 
+const signInViewport = inject(signInViewportKey)!
+const viewport = useTemplateRef<HTMLElement>('viewport')
+watch(viewport, element => { signInViewport.value = element }, { flush: 'sync' })
 const api = useApi()
 const phase = ref<'starting' | 'streaming' | 'error'>('starting')
 const errorText = ref('')
@@ -226,9 +230,9 @@ onBeforeUnmount(() => {
     :ui="{ content: 'browser-frame sm:max-w-4xl divide-y-0 ring-0 outline-none', body: 'p-0' }"
   >
     <template #body>
-      <div class="browser-stage">
-        <RemoteBrowser v-if="streaming" :key="browserGeneration" :stream-url="streamUrl" />
-        <div v-else class="browser-center">
+      <div v-if="streaming" ref="viewport" class="browser-stage" />
+      <div v-else class="browser-stage">
+        <div class="browser-center">
           <template v-if="expired">
             <p class="connect-note">Link expired, start again</p>
             <UButton class="pill" label="Try again" @click="begin" />

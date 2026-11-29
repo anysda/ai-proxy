@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { signInViewportKey } from '~/utils/signInViewport'
+
+const signInViewport = shallowRef<HTMLElement | null>(null)
+provide(signInViewportKey, signInViewport)
 const { browser, phase, retry } = usePanelBrowser()
 const session = useSession()
 const route = useRoute()
@@ -17,7 +21,7 @@ const isBrowser = computed(() => route.path === '/panel/browser')
         <div class="browser-shell">
           <BrowserWindow
             :stream-url="browser.stream_url" :generation="browser.generation" :state="phase"
-            :active="isBrowser" @retry="retry"
+            :sign-in-viewport="signInViewport" :active="isBrowser" @retry="retry"
           />
         </div>
       </main>

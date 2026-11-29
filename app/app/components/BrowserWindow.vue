@@ -8,6 +8,7 @@ import { browserTabsSchema } from '~/utils/schemas'
 import type { BrowserTabs } from '~/utils/schemas'
 
 const props = defineProps<{
+  signInViewport: HTMLElement | null
   active: boolean
   streamUrl: string
   state: 'starting' | 'running' | 'ended'
@@ -183,7 +184,9 @@ onBeforeUnmount(stopTabsPolling)
     </div>
     <p v-if="actionError" role="alert" class="browser-error">{{ actionError }}</p>
     <div class="browser-stage">
-      <RemoteBrowser v-if="state === 'running'" :key="`${streamUrl}#${props.generation ?? 0}`" :stream-url="streamUrl" :active="active" />
+      <Teleport v-if="state === 'running'" :to="signInViewport ?? 'body'" :disabled="!signInViewport">
+        <RemoteBrowser :key="`${streamUrl}#${props.generation ?? 0}`" :stream-url="streamUrl" :active="active || !!signInViewport" />
+      </Teleport>
       <div v-else-if="state === 'ended'" class="browser-center">
         <UIcon name="i-lucide-unplug" class="size-5 text-dimmed" aria-hidden="true" />
         <UButton class="pill" label="Retry" @click="emit('retry')" />
