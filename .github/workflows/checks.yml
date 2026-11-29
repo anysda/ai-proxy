@@ -1,0 +1,187 @@
+name: checks
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  shell:
+    name: shell
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: shellcheck every shell file
+        run: |
+          shellcheck --version
+          shellcheck -x \
+            install.sh \
+            lib/*.sh \
+            dev/*.sh \
+            tests/shell/*.sh \
+            infra/templates/browser/start.sh \
+            infra/templates/browser/xstartup
+
+      - name: Shell test harness
+        run: bash tests/shell/run.sh
+
+  api:
+    name: api
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install runtime and development dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r api/requirements.lock
+          python -m pip install \
+            mypy==2.4.1 \
+            pytest==9.2.0 \
+            ruff==0.17.6 \
+            vulture==2.16 \
+            types-pyyaml==6.0.12.20261122
+
+      - name: ruff (line length 120)
+        working-directory: api
+        run: python -m ruff check --line-length 120 src tests ../infra/panel_oci.py ../tests/shell/fixtures/oci_registry.py
+
+      - name: ruff format
+        working-directory: api
+        run: python -m ruff format --check src tests ../infra/panel_oci.py ../tests/shell/fixtures/oci_registry.py
+
+      - name: mypy --strict
+        working-directory: api
+        run: python -m mypy --strict src
+
+      - name: vulture
+        working-directory: api
+        run: |
+          whitelist=()
+          if [ -f vulture_whitelist.py ]; then
+            whitelist=(vulture_whitelist.py)
+          fi
+          python -m vulture src "${whitelist[@]}" --min-confidence 80
+
+      - name: pytest
+        working-directory: api
+        env:
+          PYTHONPATH: src
+        run: python -m pytest
+
+  panel:
+    name: panel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+
+      - name: Check release and development script syntax
+        run: |
+          node --check .github/scripts/panel-manifest.mjs
+          node --check dev/e2e.mjs
+          node --check dev/stub_stream.mjs
+
+      - name: eslint
+        working-directory: app
+        run: pnpm run lint
+
+      - name: typecheck
+        working-directory: app
+        run: pnpm run typecheck
+
+      - name: knip
+        working-directory: app
+        run: pnpm run knip
+
+      - name: vitest
+        working-directory: app
+        run: pnpm run test
+
+      - name: generate
+        working-directory: app
+        run: pnpm run generate
+
+  e2e:
+    name: e2e (${{ matrix.engine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+
+      - name: Install API dependencies for the real Chrome regression
+        if: matrix.engine == 'chromium'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r api/requirements.lock
+
+      - name: Install the real RFB display and clipboard bridge
+        if: matrix.engine == 'chromium'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tigervnc-standalone-server x11-xserver-utils matchbox-window-manager websockify
+          test -x /usr/bin/Xtigervnc
+
+      - name: Install Playwright browser engines
+        working-directory: app
+        run: pnpm exec playwright install --with-deps ${{ matrix.engine }}
+
+      - name: Playwright end-to-end tests
+        working-directory: app
+        run: |
+          set -o pipefail
+          pnpm run e2e --project=${{ matrix.engine }} 2>&1 | tee "$RUNNER_TEMP/playwright.log" || {
+            tail -n 120 "$RUNNER_TEMP/playwright.log" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }

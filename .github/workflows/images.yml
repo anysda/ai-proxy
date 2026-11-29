@@ -1,0 +1,155 @@
+name: images
+
+on:
+  push:
+    branches: [dev, main]
+    tags:
+      - "*.*.*"
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: panel-image-${{ github.event.head_commit.id || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: build, publish, and verify the panel OCI artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve the source commit
+        run: echo "SOURCE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate the static panel
+        working-directory: app
+        run: pnpm generate
+
+      - name: Create the embedded file manifest
+        env:
+          BUILT_AT: ${{ github.event.head_commit.timestamp }}
+        run: |
+          built_at="${BUILT_AT:-$(date -u +%Y-%m-%dT%H:%M:%S.000Z)}"
+          built_at="$(node -e 'console.log(new Date(process.argv[1]).toISOString())' "$built_at")"
+          node .github/scripts/panel-manifest.mjs image app/.output/public "$SOURCE_COMMIT" "$built_at"
+
+      - name: Select artifact version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="$GITHUB_REF_NAME"
+          else
+            version="0.0.0-${SOURCE_COMMIT::12}"
+          fi
+          echo "PANEL_VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v5
+        id: metadata
+        with:
+          images: ghcr.io/${{ github.repository }}/panel
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=raw,value=${{ env.SOURCE_COMMIT }}
+
+      - name: Publish the static panel image
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: app/.output/public
+          file: .github/panel.Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.SOURCE_COMMIT }}
+            org.opencontainers.image.version=${{ env.PANEL_VERSION }}
+          provenance: false
+
+      - name: Create the OCI release manifest
+        env:
+          PANEL_IMAGE: ghcr.io/${{ github.repository }}/panel@${{ steps.image.outputs.digest }}
+        run: |
+          node .github/scripts/panel-manifest.mjs release \
+            app/.output/public \
+            "$PANEL_VERSION" \
+            "$PANEL_IMAGE" \
+            release-manifest.json \
+            "$SOURCE_COMMIT"
+          echo "PANEL_IMAGE=$PANEL_IMAGE" >> "$GITHUB_ENV"
+
+      - uses: oras-project/setup-oras@v1
+        with:
+          version: 1.2.3
+
+      - name: Publish the release manifest as an OCI artifact
+        run: oras push "ghcr.io/${{ github.repository }}/panel:release-${SOURCE_COMMIT}" release-manifest.json:application/json
+
+      - name: Request public package visibility
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          package="${GITHUB_REPOSITORY#*/}%2Fpanel"
+          if ! gh api --method PATCH "/user/packages/container/${package}/visibility" -f visibility=public; then
+            echo "::warning::Package visibility requires the repository owner in package settings; the anonymous gate below remains mandatory."
+          fi
+
+      - name: Verify both artifacts anonymously
+        run: |
+          verified=""
+          # GHCR may briefly return 404 for a just-pushed tag; wait up to 60 seconds.
+          for attempt in {1..12}; do
+            candidate="smoke-panel-$attempt"
+            if python3 infra/panel_oci.py fetch "$SOURCE_COMMIT" "$candidate"; then
+              verified="$candidate"
+              break
+            fi
+            if [ "$attempt" -lt 12 ]; then
+              sleep 5
+            fi
+          done
+          if [ -z "$verified" ]; then
+            echo "anonymous OCI verification failed after 60 seconds" >&2
+            exit 1
+          fi
+          node .github/scripts/panel-manifest.mjs verify "$verified" release-manifest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest-${{ env.SOURCE_COMMIT }}
+          path: release-manifest.json
+          retention-days: 30
+
+      - name: Attach the manifest to the GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }} — personal AI gateway
+          files: release-manifest.json
+          body_path: docs/releases/${{ github.ref_name }}.md
