@@ -181,7 +181,7 @@ jobs:
         working-directory: app
         run: |
           set -o pipefail
-          pnpm run e2e --project=${{ matrix.engine }} 2>&1 | tee "$RUNNER_TEMP/playwright.log" || {
+          pnpm run e2e --project=${{ matrix.engine }} --reporter=list,github 2>&1 | tee "$RUNNER_TEMP/playwright.log" || {
             tail -n 120 "$RUNNER_TEMP/playwright.log" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
