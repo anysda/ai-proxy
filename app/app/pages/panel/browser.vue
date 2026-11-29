@@ -1,6 +1,4 @@
 <script setup lang="ts">
-definePageMeta({ layout: 'browser' })
-
 const { browser, phase, retry } = usePanelBrowser()
 </script>
 

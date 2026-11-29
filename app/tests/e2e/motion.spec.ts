@@ -144,11 +144,11 @@ test('desktop pill travels between links and incoming cards rise into view', asy
     })).toBe(true)
     const observation = await link.evaluateHandle(target => {
       const path = target.getAttribute('href')
+      const indicator = document.querySelector('.tab-indicator')!
       const frames: { x: number, y: number, opacity: number }[] = []
       const result = new Promise<typeof frames>(resolve => {
         function sample() {
-          // The Browser layout replaces the header; never sample a detached pill.
-          const pill = document.querySelector('.tab-indicator')
+          const pill = indicator
           const active = document.querySelector('.tabs a[aria-current="page"]')
           const card = document.querySelector('main .card')
           const rect = pill?.getBoundingClientRect()
@@ -162,6 +162,15 @@ test('desktop pill travels between links and incoming cards rise into view', asy
           }
           requestAnimationFrame(sample)
         }
+        // Sample the actual CSS transition at a known point, independent of CI frame rate.
+        indicator.addEventListener('transitionrun', function midpoint(event) {
+          if ((event as TransitionEvent).propertyName !== 'transform') return
+          indicator.removeEventListener('transitionrun', midpoint)
+          const animation = indicator.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'transform')
+          if (!animation?.effect) return
+          animation.currentTime = Number(animation.effect.getTiming().duration) / 2
+          frames.push({ x: indicator.getBoundingClientRect().x, y: -1, opacity: -1 })
+        })
         target.addEventListener('click', sample, { capture: true, once: true })
       })
       return { result }

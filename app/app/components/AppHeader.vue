@@ -18,10 +18,7 @@ const tabs = [
 
 const nav = useTemplateRef('nav')
 const indicator = useTemplateRef('indicator')
-// The browser route has its own layout. Carry the visible position across that remount.
-const previousPill = useState<{ left: number, width: number } | null>('previous-tab-pill', () => null)
 let observer: ResizeObserver | undefined
-const router = useRouter()
 
 function positionPill() {
   const pill = indicator.value
@@ -33,28 +30,15 @@ function positionPill() {
 
 onMounted(() => {
   const pill = indicator.value!
-  const previous = previousPill.value
-  if (previous) {
-    pill.style.transform = `translateX(${previous.left - pill.getBoundingClientRect().left}px)`
-    pill.style.width = `${previous.width}px`
-    previousPill.value = null
-  } else {
-    positionPill()
-  }
+  positionPill()
   // Commit the first position before enabling interpolation to the destination.
   pill.getBoundingClientRect()
   pill.classList.add('ready')
-  positionPill()
   observer = new ResizeObserver(positionPill)
   nav.value!.querySelectorAll('a').forEach(link => observer!.observe(link))
 })
 watch(() => route.path, positionPill, { flush: 'post' })
-onBeforeUnmount(() => {
-  observer?.disconnect()
-  const rect = indicator.value?.getBoundingClientRect()
-  previousPill.value = rect?.width && tabs.some(tab => tab.to === router.currentRoute.value.path)
-    ? { left: rect.left, width: rect.width } : null
-})
+onBeforeUnmount(() => observer?.disconnect())
 
 const menu = computed<DropdownMenuItem[][]>(() => {
   const items: DropdownMenuItem[][] = [
