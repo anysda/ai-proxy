@@ -120,8 +120,6 @@ if [ ! -S "/tmp/.X11-unix/X${DISPLAY_NUMBER}" ]; then
   exit 1
 fi
 
-# Park the X pointer at the edge until the viewer sends genuine input.
-xdotool mousemove 1279 799
 xmodmap /opt/ai-proxy/browser/russian-keysyms
 "$STARTUP_SCRIPT" &
 children+=("$!")
@@ -144,6 +142,8 @@ while subprocess.run(
     if time.monotonic() >= deadline:
         sys.exit("ai-proxy browser: Chrome did not create a visible window within 20 seconds")
     time.sleep(0.05)
+# Window mapping may reposition the pointer; park it before accepting viewer input.
+subprocess.run(["xdotool", "mousemove", "1279", "799"], check=True)
 websockify_init()
 PY
 children+=("$!")
