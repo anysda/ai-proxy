@@ -57,7 +57,7 @@ env_key = "OPENAI_API_KEY"
 wire_api = "responses"
 ```
 
-**VPN:** In **VPN**, create a key and scan its QR code with an Xray-compatible app. The profile appears as `ai-proxy`. Use a separate key for each client (up to ten). **Show QR** displays the same key again; deleting the key revokes it. Treat the QR code like a password.
+**VPN:** In **VPN**, create a key and scan its QR code with an Xray-compatible app. The profile appears as `ai-proxy`. Use a separate key for each client (up to ten). **Show QR** displays the current profile for the same key. If an older import fails to connect after an update, scan the QR code again; no replacement key is needed. Deleting the key revokes it. Treat the QR code like a password.
 
 ## Maintenance and security
 
