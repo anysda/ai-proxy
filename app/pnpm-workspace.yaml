@@ -1,0 +1,11 @@
+overrides:
+  oxc-parser: 0.159.0
+
+minimumReleaseAgeExclude:
+  - '@eslint/config-array@0.23.7'
+  - eslint@10.16.0
+  - knip@6.49.0
+
+allowBuilds:
+  esbuild: true
+  vue-demi: true

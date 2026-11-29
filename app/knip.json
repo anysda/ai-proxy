@@ -1,0 +1,23 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      "entry": [
+        "tests/screenshots.mjs",
+        "tests/e2e/**/*.spec.ts",
+        "tests/unit/**/*.test.ts"
+      ],
+      "project": [
+        "app/**/*.{ts,vue,css}",
+        "tests/**/*.{ts,mjs}",
+        "*.ts",
+        "*.mjs"
+      ],
+      "ignoreBinaries": ["matchbox-window-manager", "xmodmap", "websockify"],
+      "ignoreDependencies": [
+        "@iconify-json/lucide",
+        "vue-tsc"
+      ]
+    }
+  }
+}

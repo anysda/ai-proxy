@@ -1,0 +1,12 @@
+node_modules/
+.nuxt/
+.output/
+.nitro/
+.data/
+.cache/
+dist/
+test-results/
+playwright-report/
+blob-report/
+*.tsbuildinfo
+.env
