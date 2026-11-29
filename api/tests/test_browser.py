@@ -36,6 +36,13 @@ def target(number: int, url: str = "https://example.com/") -> Target:
 class FakePopupMonitor:
     def __init__(self, cdp: FakeCdp) -> None:
         self._cdp = cdp
+        self._family: set[str] = set()
+
+    def family(self) -> set[str]:
+        return self._family.copy()
+
+    def track_family(self, root: str | None) -> None:
+        self._family = {root} if root else set()
 
     def close(self) -> None:
         self._cdp.popup_open = None
@@ -50,20 +57,28 @@ class FakeCdp:
         self.page_actions: list[tuple[str, PageAction]] = []
         self.closed: list[str] = []
         self.fail = False
-        self.popup_open: Callable[[str], None] | None = None
+        self.popup_open: Callable[[str, str], None] | None = None
 
-    def monitor_popups(self, on_open: Callable[[str], None]) -> FakePopupMonitor:
+    def monitor_popups(self, on_open: Callable[[str, str], None]) -> FakePopupMonitor:
         self.popup_open = on_open
         return FakePopupMonitor(self)
 
     def open_popup(self, url: str) -> None:
         assert self.popup_open is not None
-        self.popup_open(url)
+        self.popup_open(self.targets[0].id, url)
 
     def list_page_targets(self) -> list[Target]:
         if self.fail:
             raise CdpError("the DevTools endpoint is unreachable")
         return list(self.targets)
+
+    def create_oauth_target(self) -> str:
+        blank = target(99, "about:blank")
+        self.targets.insert(0, blank)
+        return blank.id
+
+    def navigate_target(self, target_id: str, url: str) -> None:
+        self.targets = [replace(tab, url=url) if tab.id == target_id else tab for tab in self.targets]
 
     def update_page(self, target_id: str, action: PageAction) -> None:
         self.page_actions.append((target_id, action))

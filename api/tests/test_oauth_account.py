@@ -102,7 +102,6 @@ def test_oauth_start_opens_the_browser(password_client: TestClient, relays, brow
     response = password_client.post("/api/providers/anthropic/oauth/start")
     assert response.status_code == 200
     assert response.json() == {
-        "url": relays["anthropic"].start_result.url,
         "state": relays["anthropic"].start_result.state,
         "generation": 1,
     }
@@ -131,9 +130,9 @@ def test_oauth_start_relay_failure(password_client: TestClient, relays) -> None:
 
 
 def test_oauth_status_requires_state(password_client: TestClient) -> None:
-    response = password_client.get("/api/providers/anthropic/oauth/status")
+    response = password_client.post("/api/providers/anthropic/oauth/status", json={})
     assert response.status_code == 400
-    assert response.json()["error"] == "invalid_request"
+    assert response.json()["error"] == "invalid_body"
 
 
 def test_oauth_status_pending_keeps_the_browser_alive(password_client: TestClient, relays, browser) -> None:
@@ -141,7 +140,7 @@ def test_oauth_status_pending_keeps_the_browser_alive(password_client: TestClien
     state = started["state"]
     relays["anthropic"].oauth_states[state] = OAuthStatus(status="pending")
     before = browser.touched
-    response = password_client.get(f"/api/providers/anthropic/oauth/status?state={state}")
+    response = password_client.post("/api/providers/anthropic/oauth/status", json={"state": state})
     assert response.json() == {"status": "pending"}
     assert browser.touched > before
 
@@ -150,7 +149,7 @@ def test_oauth_status_done_persists_the_account(password_client: TestClient, rel
     relays["anthropic"].credentials = [_credential()]
     state = password_client.post("/api/providers/anthropic/oauth/start").json()["state"]
     relays["anthropic"].oauth_states[state] = OAuthStatus(status="done")
-    response = password_client.get(f"/api/providers/anthropic/oauth/status?state={state}")
+    response = password_client.post("/api/providers/anthropic/oauth/status", json={"state": state})
     assert response.json() == {"status": "done"}
     assert browser.running is False
     assert password_client.get("/api/providers/anthropic").json()["account"]["status"] == "Connected"
@@ -159,7 +158,7 @@ def test_oauth_status_done_persists_the_account(password_client: TestClient, rel
 def test_oauth_status_error_is_a_normal_response(password_client: TestClient, relays) -> None:
     state = password_client.post("/api/providers/anthropic/oauth/start").json()["state"]
     relays["anthropic"].oauth_states[state] = OAuthStatus(status="error", message="token expired")
-    response = password_client.get(f"/api/providers/anthropic/oauth/status?state={state}")
+    response = password_client.post("/api/providers/anthropic/oauth/status", json={"state": state})
     assert response.status_code == 200
     assert response.json() == {"status": "error", "message": "Link expired, start again"}
 
@@ -169,14 +168,14 @@ def test_oauth_status_rejects_stale_state_and_expires_after_five_minutes(
     database,
 ) -> None:
     state = password_client.post("/api/providers/anthropic/oauth/start").json()["state"]
-    stale = password_client.get("/api/providers/anthropic/oauth/status?state=another-state")
+    stale = password_client.post("/api/providers/anthropic/oauth/status", json={"state": "another-state"})
     assert stale.status_code == 400
     with database.session() as connection:
         connection.execute(
             "UPDATE account SET login_ends_at = ? WHERE provider = 'anthropic'",
             ("2000-01-01T00:00:00Z",),
         )
-    expired = password_client.get(f"/api/providers/anthropic/oauth/status?state={state}")
+    expired = password_client.post("/api/providers/anthropic/oauth/status", json={"state": state})
     assert expired.json() == {"status": "error", "message": "Link expired, start again"}
     with database.session() as connection:
         account = store.get_account(connection, "anthropic")

@@ -21,7 +21,29 @@ test('prefetches panel data and prewarms Browser on VPN after sign-in', async ({
   }
   await expect.poll(async () => (await stubState(request)).browserState).toBe('running')
   expect((await stubState(request)).startRequests).toBe(1)
-  await expect(page.getByTestId('remote-browser-screen')).toHaveCount(0)
+  const canvas = page.getByTestId('remote-browser-screen').locator('canvas')
+  await expect(canvas).toHaveJSProperty('width', 1280)
+  await expect.poll(() => canvas.evaluate((el) => el.getContext('2d')!.getImageData(100, 145, 1, 1).data[1])).toBe(220)
+  await expect(canvas).toBeHidden()
+  const vpnLink = page.getByRole('link', { name: 'VPN' })
+  await vpnLink.focus()
+  await canvas.evaluate(el => el.focus())
+  await expect(vpnLink).toBeFocused()
+  const tab = page.getByRole('tab', { includeHidden: true, selected: true })
+  await expect(tab).toHaveAttribute('title', 'https://duckduckgo.com/')
+  const originalTab = await tab.evaluateHandle(el => el)
+  const originalCanvas = await canvas.evaluateHandle(el => el)
+
+  for (const visit of [() => page.getByRole('link', { name: 'Browser' }).click(), () => page.goBack()]) {
+    await visit()
+    await expect(page.getByRole('link', { name: 'Browser' })).toHaveAttribute('aria-current', 'page')
+    expect(await canvas.isVisible()).toBe(true)
+    expect(await canvas.evaluate((el, original) => el === original, originalCanvas)).toBe(true)
+    expect(await tab.evaluate((el, original) => el === original, originalTab)).toBe(true)
+    expect(await page.locator('.browser-window .animate-spin').count()).toBe(0)
+    await page.getByRole('link', { name: 'VPN' }).click()
+    await expect(canvas).toBeHidden()
+  }
 })
 
 test('shows cached VPN keys on a revisit and refetches after delete', async ({ page, request }) => {

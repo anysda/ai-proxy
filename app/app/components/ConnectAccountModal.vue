@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { Provider } from '~/utils/schemas'
 import { ApiError, errorMessage } from '~/utils/api'
-import { stopBrowserBeacon } from '~/utils/browser'
 import { browserStateSchema, oauthStartSchema, oauthStatusSchema } from '~/utils/schemas'
 
 const EXPIRY_MS = 5 * 60 * 1000
@@ -20,8 +19,6 @@ const expired = ref(false)
 const failed = ref(false)
 const streamUrl = ref('')
 const state = ref('')
-// The browser may be restarted right after the modal closes; stopping with the
-// generation of this run keeps a stale stop from killing the new one.
 const browserGeneration = ref(0)
 
 const streaming = computed(
@@ -33,6 +30,7 @@ let expiryTimer: ReturnType<typeof setTimeout> | null = null
 let generation = 0
 let active = false
 let stopped = false
+let provider: Provider = props.provider
 
 function clearTimers() {
   if (statusTimer !== null) {
@@ -45,17 +43,18 @@ function clearTimers() {
   }
 }
 
-function stopBrowser() {
-  if (stopped) return
-  stopped = true
-  if (!browserGeneration.value) return
-  void api.post('/api/browser/stop', { generation: browserGeneration.value }, browserStateSchema).catch(() => undefined)
+function cancelFlow(owner: Provider, flowState: string) {
+  // A pagehide can arrive after a new flow has opened in another panel.
+  void fetch(`/api/providers/${owner}/oauth/cancel`, {
+    method: 'POST', credentials: 'same-origin', keepalive: true,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: flowState })
+  }).catch(() => undefined)
 }
 
-function stopBrowserOnUnload() {
+function stopFlow() {
   if (stopped) return
   stopped = true
-  if (browserGeneration.value) stopBrowserBeacon(browserGeneration.value)
+  if (state.value) cancelFlow(provider, state.value)
 }
 
 function fail(reason: unknown) {
@@ -66,7 +65,7 @@ function fail(reason: unknown) {
   phase.value = 'error'
   failed.value = true
   errorText.value = errorMessage(reason)
-  stopBrowser()
+  stopFlow()
 }
 
 function delay(ms: number): Promise<void> {
@@ -75,7 +74,7 @@ function delay(ms: number): Promise<void> {
 
 function finish() {
   clearTimers()
-  stopBrowser()
+  stopFlow()
   active = false
   emit('done')
   open.value = false
@@ -88,14 +87,14 @@ function onExpired(run: number) {
     statusTimer = null
   }
   expired.value = true
-  stopBrowser()
+  stopFlow()
 }
 
 async function pollStatus(run: number) {
   if (run !== generation || !active || failed.value || expired.value) return
   try {
-    const { status, message } = await api.get(
-      `/api/providers/${props.provider}/oauth/status?state=${encodeURIComponent(state.value)}`,
+    const { status, message } = await api.post(
+      `/api/providers/${provider}/oauth/status`, { state: state.value },
       oauthStatusSchema
     )
     if (run !== generation || !active || failed.value || expired.value) return
@@ -105,7 +104,8 @@ async function pollStatus(run: number) {
       fail(new ApiError(0, 'oauth_error', message || 'Sign-in failed'))
     }
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401) return
+    if (run !== generation || !active || stopped) return
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) fail(error)
     // Poll failures are transient; the expiry timer bounds the wait.
   }
 }
@@ -115,7 +115,7 @@ async function waitForStream(run: number) {
     if (run !== generation || !active || failed.value || expired.value) return
     try {
       const browser = await api.get('/api/browser', browserStateSchema)
-      if (run !== generation || failed.value || expired.value) return
+      if (run !== generation || !active || stopped || failed.value || expired.value) return
       if (browser.state === 'running' && browser.stream_url) {
         streamUrl.value = browser.stream_url
         if (browser.generation !== browserGeneration.value) {
@@ -142,6 +142,8 @@ async function begin() {
   clearTimers()
   generation += 1
   const run = generation
+  const owner = props.provider
+  provider = owner
   active = true
   stopped = false
   phase.value = 'starting'
@@ -156,12 +158,12 @@ async function begin() {
 
   try {
     const started = await api.post(
-      `/api/providers/${props.provider}/oauth/start`,
+      `/api/providers/${owner}/oauth/start`,
       {},
       oauthStartSchema
     )
     if (run !== generation || stopped) {
-      void api.post('/api/browser/stop', { generation: started.generation }, browserStateSchema).catch(() => undefined)
+      cancelFlow(owner, started.state)
       return
     }
     browserGeneration.value = started.generation
@@ -186,11 +188,11 @@ function onKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown, true)
-  window.addEventListener('pagehide', stopBrowserOnUnload)
+  window.addEventListener('pagehide', stopFlow)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown, true)
-  window.removeEventListener('pagehide', stopBrowserOnUnload)
+  window.removeEventListener('pagehide', stopFlow)
 })
 
 watch(
@@ -203,7 +205,7 @@ watch(
     if (!active) return
     active = false
     clearTimers()
-    stopBrowser()
+    stopFlow()
   },
   { immediate: true }
 )
@@ -212,10 +214,9 @@ onBeforeUnmount(() => {
   clearTimers()
   if (!active) return
   active = false
-  stopBrowserOnUnload()
+  stopFlow()
 })
 
-useBrowserHeartbeat(computed(() => open.value && !expired.value && phase.value !== 'error'))
 </script>
 
 <template>

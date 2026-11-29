@@ -43,10 +43,12 @@ test('redirects the root to the VPN tab', async ({ page }) => {
 
 test('logs out from the account menu and releases the prewarmed browser', async ({ page, request }) => {
   await signIn(page)
-  await expect.poll(async () => (await stubState(request)).browserState).toBe('running')
+  const canvas = page.getByTestId('remote-browser-screen').locator('canvas')
+  await expect(canvas).toHaveJSProperty('width', 1280)
   await page.getByRole('button', { name: 'Account menu @admin' }).click()
   await page.getByRole('menuitem', { name: 'Log out' }).click()
   await expect(page).toHaveURL(/\/panel\/login$/)
+  await expect(canvas).toHaveCount(0)
   expect((await stubState(request)).browserState).toBe('stopped')
   await page.goto('/panel/anthropic')
   await expect(page).toHaveURL(/\/panel\/login$/)
@@ -82,13 +84,12 @@ test('uses only the light theme without a theme switch', async ({ page }) => {
 })
 
 test('sends the user to sign in when an API call answers 401', async ({ page, request }) => {
-  await signIn(page)
-  await expect(page.getByText('No account connected')).toBeVisible()
+  await signIn(page, 'VPN')
+  const canvas = page.getByTestId('remote-browser-screen').locator('canvas')
+  await expect(canvas).toHaveJSProperty('width', 1280)
   await request.post('/__test/revoke')
-  await page.getByRole('button', { name: 'New token' }).click()
-  await page.getByLabel('Label').fill('my laptop')
-  await page.getByRole('button', { name: 'Create' }).click()
   await expect(page).toHaveURL(/\/panel\/login$/)
+  await expect(canvas).toHaveCount(0)
 })
 
 async function stubMethods(page: Page, methods: Record<string, unknown>): Promise<void> {

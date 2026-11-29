@@ -1,13 +1,6 @@
-import type { InjectionKey, Ref } from 'vue'
 import { browserStateSchema, type BrowserState } from '~/utils/schemas'
 
-const panelBrowser: InjectionKey<{
-  browser: Ref<BrowserState>
-  phase: Ref<'starting' | 'running' | 'ended'>
-  retry: () => void
-}> = Symbol('panel browser')
-
-export function providePanelBrowser() {
+export function usePanelBrowser() {
   const api = useApi()
   const session = useSession()
   const route = useRoute()
@@ -66,11 +59,5 @@ export function providePanelBrowser() {
     phase.value = 'starting'
     void refresh()
   }
-  provide(panelBrowser, { browser, phase, retry })
-}
-
-export function usePanelBrowser() {
-  const lifecycle = inject(panelBrowser)
-  if (!lifecycle) throw new Error('Missing panel browser lifecycle')
-  return lifecycle
+  return { browser, phase, retry }
 }

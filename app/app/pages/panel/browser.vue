@@ -1,9 +1,4 @@
-<script setup lang="ts">
-const { browser, phase, retry } = usePanelBrowser()
-</script>
-
+<!-- The authenticated layout keeps the live browser mounted between routes. -->
 <template>
-  <div class="browser-shell">
-    <BrowserWindow :stream-url="browser.stream_url" :generation="browser.generation" :state="phase" @retry="retry" />
-  </div>
+  <div />
 </template>

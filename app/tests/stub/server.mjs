@@ -233,6 +233,16 @@ function clearTabs() {
   stub.activeTab = null
 }
 
+function finishOAuth() {
+  stub.oauth = null
+  if (!stub.documents.size && stub.panelGeneration === stub.browser.generation) {
+    stub.counters.stop += 1
+    stub.browser.state = 'stopped'
+    stub.panelGeneration = null
+    clearTabs()
+  }
+}
+
 function tabsView() {
   return { active: stub.activeTab, tabs: stub.tabs.map(({ id, title, url }) => ({ id, title, url })) }
 }
@@ -302,7 +312,7 @@ function connectAccount(provider) {
 }
 
 async function handleApi(request, response, url) {
-  const { pathname, searchParams } = url
+  const { pathname } = url
   const method = request.method ?? 'GET'
 
   if (pathname === '/api/login' && method === 'POST') {
@@ -322,6 +332,7 @@ async function handleApi(request, response, url) {
   if (pathname === '/api/logout' && method === 'POST') {
     const token = cookieValue(request, 'ai_proxy_session')
     if (token !== null) stub.sessions.delete(token)
+    stub.oauth = null
     stub.browser.state = 'stopped'
     clearTabs()
     sendJson(response, 200, { authenticated: false }, {
@@ -395,7 +406,7 @@ async function handleApi(request, response, url) {
     }
     if (pathname === '/api/browser/release') {
       stub.released.add(id)
-      if (stub.documents.delete(id) && !stub.documents.size && stub.panelGeneration === stub.browser.generation) {
+      if (stub.documents.delete(id) && !stub.documents.size && !stub.oauth && stub.panelGeneration === stub.browser.generation) {
         stub.counters.stop += 1
         stub.browser.state = 'stopped'
         stub.panelGeneration = null
@@ -461,6 +472,11 @@ async function handleApi(request, response, url) {
 
   if (pathname === '/api/browser/tabs' && method === 'GET') {
     sendJson(response, 200, tabsView())
+    return
+  }
+
+  if (stub.oauth && method !== 'GET' && /^\/api\/browser\/(tabs|navigate|back|reload)\b/.test(pathname)) {
+    sendJson(response, 409, { error: 'oauth_busy', message: 'Sign-in is in progress' })
     return
   }
 
@@ -605,9 +621,16 @@ async function handleApi(request, response, url) {
     if (rest[0] === 'oauth' && rest[1] === 'start' && method === 'POST') {
       await readBody(request)
       stub.oauthSeq += 1
-      stub.browser.generation += 1
-      stub.panelGeneration = null
-      stub.documents.clear()
+      if (stub.oauth) {
+        sendJson(response, 409, { error: 'oauth_busy', message: 'Another sign-in is in progress.' })
+        return
+      }
+      if (stub.browser.state === 'stopped') {
+        stub.panelGeneration = ++stub.browser.generation
+        stub.browser.state = 'running'
+        resetTabs()
+        stub.counters.start += 1
+      }
       stub.oauth = {
         provider,
         state: `state-${stub.oauthSeq}`,
@@ -617,16 +640,19 @@ async function handleApi(request, response, url) {
         polls: 0,
         settled: false
       }
-      stub.browser.state = 'starting'
-      stub.browser.readyPolls = stub.scenario.browser.readyPolls
-      resetTabs()
-      stub.counters.start += 1
-      sendJson(response, 200, { url: 'https://claude.ai/oauth/stub', state: stub.oauth.state, generation: stub.browser.generation })
+      sendJson(response, 200, { state: stub.oauth.state, generation: stub.browser.generation })
       return
     }
 
-    if (rest[0] === 'oauth' && rest[1] === 'status' && method === 'GET') {
-      const state = searchParams.get('state')
+    if (rest[0] === 'oauth' && rest[1] === 'cancel' && method === 'POST') {
+      const { state } = await readBody(request)
+      if (stub.oauth?.provider === provider && stub.oauth.state === state) finishOAuth()
+      sendJson(response, 200, { ok: true })
+      return
+    }
+
+    if (rest[0] === 'oauth' && rest[1] === 'status' && method === 'POST') {
+      const { state } = await readBody(request)
       if (!state) {
         sendJson(response, 400, { error: 'invalid_body', message: 'Missing state' })
         return
@@ -638,6 +664,7 @@ async function handleApi(request, response, url) {
       stub.oauth.polls += 1
       if (stub.oauth.mode === 'error') {
         sendJson(response, 200, { status: 'error', message: stub.oauth.message })
+        finishOAuth()
         return
       }
       if (stub.oauth.mode === 'pending') {
@@ -645,6 +672,7 @@ async function handleApi(request, response, url) {
         return
       }
       if (stub.oauth.polls > stub.oauth.pendingPolls) {
+        finishOAuth()
         connectAccount(provider)
         sendJson(response, 200, { status: 'done' })
         return
@@ -764,6 +792,7 @@ async function handleTest(request, response, url) {
     sendJson(response, 200, {
       authenticated: isAuthenticated(request),
       browserState: stub.browser.state,
+      oauthPending: stub.oauth !== null,
       tabs: tabsView().tabs,
       activeTab: stub.activeTab,
       lastNavigatedUrl: stub.lastNavigatedUrl,

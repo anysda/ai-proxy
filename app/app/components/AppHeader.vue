@@ -54,9 +54,8 @@ const menu = computed<DropdownMenuItem[][]>(() => {
 
 onMounted(async () => {
   for (const tab of tabs) {
-    if (tab.to !== '/panel/browser') void preloadRouteComponents(tab.to).catch(() => undefined)
+    void preloadRouteComponents(tab.to).catch(() => undefined)
   }
-  // Browser has no shared data prefetch; its RFB starts only on the visible page.
   for (const screen of panelData) void screen.load().catch(() => undefined)
 
   try {

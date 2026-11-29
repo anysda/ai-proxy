@@ -103,17 +103,25 @@ class FakeBrowser:
         self.generation = 0
         self.stop_generations: list[int | None] = []
 
-    def start(self, url: str, *, oauth_owner: tuple[str, str] | None = None) -> int:
+    signing_in = False
+
+    def start_oauth(self, url: str, provider: str, state: str, lifetime: float) -> int:
+        self.oauth_owner = (provider, state)
+        generation = self.start(url)
+        self.signing_in = True
+        return generation
+
+    def start(self, url: str) -> int:
         if self.fail:
             raise BrowserError("browser failed")
         self.generation += 1
         self.opened.append(url)
         self.running = True
-        self.oauth_owner = oauth_owner
         return self.generation
 
     def stop_oauth(self, provider: str, state: str) -> None:
-        if self.oauth_owner == (provider, state):
+        if self.signing_in and self.oauth_owner == (provider, state):
+            self.signing_in = False
             self.stop(self.generation)
 
     def stop(self, generation: int | None = None) -> None:

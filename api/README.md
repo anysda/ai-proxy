@@ -142,5 +142,12 @@ pytest -q                       # whole suite stays far below 5 minutes
   start has happened, so a delayed page beacon cannot kill a new browser. Tab
   responses expose `active` and the tab list. The idle watcher stops the unit
   after `AI_PROXY_BROWSER_IDLE_SECONDS` without a start or heartbeat.
+- Provider sign-in uses one temporary fullscreen window in the running Chrome
+  profile. `POST /api/providers/{provider}/oauth/start` returns `state` and
+  `generation`, not the provider URL. Poll `POST .../oauth/status` or dismiss
+  with `POST .../oauth/cancel`, both with a JSON `state` body. Existing panel
+  tabs stay intact and their active target is restored on completion,
+  cancellation or expiry. While signing in, other clients share the same
+  framebuffer; they do not have a separate display or browser profile.
 - `requirements.lock` is generated with pip-tools:
   `pip-compile --generate-hashes --output-file=requirements.lock pyproject.toml`.

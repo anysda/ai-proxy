@@ -1,9 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { browserWebSocketUrl, normalizeAddress, stopBrowserBeacon } from '../../app/utils/browser'
+import { describe, expect, it } from 'vitest'
+import { browserWebSocketUrl, normalizeAddress } from '../../app/utils/browser'
 
-afterEach(() => {
-  vi.unstubAllGlobals()
-})
 
 describe('browserWebSocketUrl', () => {
   it('converts the API HTTPS stream URL to secure WebSocket without changing its path', () => {
@@ -50,32 +47,5 @@ describe('normalizeAddress', () => {
   it('returns null for empty input', () => {
     expect(normalizeAddress('')).toBeNull()
     expect(normalizeAddress('   ')).toBeNull()
-  })
-})
-
-describe('stopBrowserBeacon', () => {
-  it('sends a stop beacon to the panel API', () => {
-    const sendBeacon = vi.fn()
-    vi.stubGlobal('navigator', { sendBeacon })
-
-    stopBrowserBeacon()
-
-    expect(sendBeacon).toHaveBeenCalledWith('/api/browser/stop')
-  })
-
-  it('does nothing when the browser has no beacon support', () => {
-    vi.stubGlobal('navigator', {})
-    expect(() => stopBrowserBeacon()).not.toThrow()
-  })
-
-  it('sends the start generation so a stale beacon cannot stop a new browser', async () => {
-    const sendBeacon = vi.fn()
-    vi.stubGlobal('navigator', { sendBeacon })
-
-    stopBrowserBeacon(7)
-
-    const [url, blob] = sendBeacon.mock.calls[0]
-    expect(url).toBe('/api/browser/stop')
-    expect(JSON.parse(await blob.text())).toEqual({ generation: 7 })
   })
 })

@@ -60,7 +60,6 @@ test('connects an account through the website-only browser window', async ({ pag
   await expect(dialog).toBeVisible()
   await expect(dialog.getByText(/Sign in to/)).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: 'Close' })).toHaveCount(0)
-  await expect(dialog.locator('.browser-stage .animate-spin')).toBeVisible()
 
   await expectLiveStream(dialog)
   await expectWebsiteOnly(dialog)
@@ -68,7 +67,7 @@ test('connects an account through the website-only browser window', async ({ pag
   await expect(dialog).toBeHidden({ timeout: 15_000 })
   await expect(page.getByText('owner@example.com')).toBeVisible()
   await expect(page.getByText('Connected', { exact: true })).toBeVisible()
-  await expect.poll(async () => (await stubState(request)).stopRequests).toBeGreaterThan(0)
+  await expect.poll(() => stubState(request)).toMatchObject({ oauthPending: false, stopRequests: 0 })
 })
 
 test('signs in again when the account needs it', async ({ page, request }) => {
@@ -105,9 +104,13 @@ test('opening and closing another panel does not replace an active sign-in brows
   })
 })
 
-test('closing the sign-in window stops its own browser', async ({ page, request }) => {
+test('closing the sign-in window preserves existing tabs and focus', async ({ page, request }) => {
   await seedStub(request, { oauth: { mode: 'pending' }, browser: { readyPolls: 1 } })
   await signIn(page)
+  await expect.poll(async () => (await stubState(request)).browserState).toBe('running')
+  const created = await page.request.post('/api/browser/tabs', { data: { url: 'https://example.org/work' } })
+  expect(created.ok()).toBe(true)
+  const before = await stubState(request)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 
   const dialog = page.getByRole('dialog')
@@ -116,7 +119,9 @@ test('closing the sign-in window stops its own browser', async ({ page, request 
 
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
-  await expect.poll(async () => (await stubState(request)).stopRequests).toBeGreaterThan(0)
+  await expect.poll(() => stubState(request)).toMatchObject({ oauthPending: false, stopRequests: 0 })
+  expect(await stubState(request)).toMatchObject({ tabs: before.tabs, activeTab: before.activeTab,
+    startRequests: before.startRequests, browserState: 'running' })
 })
 
 test('shows an OAuth error inside the window and closes with Escape', async ({ page, request }) => {
@@ -133,7 +138,7 @@ test('shows an OAuth error inside the window and closes with Escape', async ({ p
 
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
-  await expect.poll(async () => (await stubState(request)).stopRequests).toBeGreaterThan(0)
+  await expect.poll(() => stubState(request)).toMatchObject({ oauthPending: false, stopRequests: 0 })
 })
 
 test('expires the sign-in link after five minutes', async ({ page, request }) => {
@@ -143,10 +148,10 @@ test('expires the sign-in link after five minutes', async ({ page, request }) =>
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 
   const dialog = page.getByRole('dialog')
-  await expect(dialog.locator('.browser-stage .animate-spin')).toBeVisible()
+  await expect(dialog.getByTestId('remote-browser-screen')).toBeVisible()
   await page.clock.fastForward(5 * 60 * 1000 + 5_000)
   await expect(dialog.getByText('Link expired, start again')).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Try again' })).toBeVisible()
   await expect(page).toHaveURL(/\/panel\/anthropic$/)
-  await expect.poll(async () => (await stubState(request)).stopRequests).toBeGreaterThan(0)
+  await expect.poll(() => stubState(request)).toMatchObject({ oauthPending: false, stopRequests: 0 })
 })

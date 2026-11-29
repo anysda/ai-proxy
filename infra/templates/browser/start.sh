@@ -99,7 +99,7 @@ trap 'exit 0' INT TERM
 # One X/RFB server supplies damage-driven updates and the UTF-8 Extended Clipboard.
 # A higher damage-rate ceiling cuts the wait for interactive repaints; idle is unchanged.
 # Disable raw scancodes: use the layout-resolved keysym supplied by noVNC.
-Xtigervnc "$DISPLAY" -geometry 1280x800 -depth 24 -nolisten tcp -ac -noreset \
+Xtigervnc "$DISPLAY" -geometry 1280x800 -depth 24 -nolisten tcp -ac -noreset -nocursor -AlwaysShared=1 \
   -localhost -interface "$INTERFACE" -UseIPv6=0 -rfbport "$VNC_PORT" -SecurityTypes None \
   -FrameRate=120 -RawKeyboard=0 -SetPrimary=0 -SendPrimary=0 &
 children+=("$!")
@@ -120,6 +120,8 @@ if [ ! -S "/tmp/.X11-unix/X${DISPLAY_NUMBER}" ]; then
   exit 1
 fi
 
+# Park the X pointer at the edge until the viewer sends genuine input.
+xdotool mousemove 1279 799
 xmodmap /opt/ai-proxy/browser/russian-keysyms
 "$STARTUP_SCRIPT" &
 children+=("$!")

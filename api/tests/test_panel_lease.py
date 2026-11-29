@@ -6,11 +6,13 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from ai_proxy_api.browser import BrowserManager
+from ai_proxy_api.browser import BrowserError, BrowserManager
+from ai_proxy_api.cdp import CdpError
+from ai_proxy_api.relay import OAuthStatus
 from ai_proxy_api.settings import Settings
 
 from .conftest import FakeClock
-from .test_browser import make_manager
+from .test_browser import FakeCdp, make_manager, target
 
 
 @pytest.fixture
@@ -49,33 +51,55 @@ def test_beacon_can_precede_acquire_without_starting_or_stopping_browser(browser
     assert browser.status() == "running"
 
 
-def test_panel_cannot_replace_or_release_an_oauth_generation(password_client: TestClient) -> None:
-    panel, other = ({"document_id": str(uuid4())} for _ in range(2))
-    old = password_client.post("/api/browser/acquire", json=panel).json()
-    oauth = password_client.post("/api/providers/anthropic/oauth/start").json()
-    assert old["generation"] != oauth["generation"]
-    for doc in (panel, other):
-        assert password_client.post("/api/browser/acquire", json=doc).json()["generation"] == oauth["generation"]
-        assert password_client.post("/api/browser/release", json=doc).status_code == 200
-    assert password_client.get("/api/browser").json()["state"] == "running"
-
-
-def test_panel_does_not_keep_an_abandoned_oauth_generation_alive(settings: Settings) -> None:
+@pytest.mark.parametrize("outcome", ["cancel", "error", "done", "expiry"])
+def test_sign_in_preserves_user_tabs_and_focus(
+    password_client: TestClient, settings: Settings, relays, outcome: str
+) -> None:
     clock = FakeClock()
-    browser = make_manager(settings, clock=clock)
-    browser.start("https://provider.example/login", oauth_owner=("openai", "state"))
-    clock.advance(settings.browser_idle_seconds + 1)
-    assert browser.acquire("panel")[0] == "running"
-    assert browser.stop_if_idle()
-    assert browser.acquire("panel")[0] == "running"
-    browser.release("panel")
-    assert browser.status() == "stopped"
+    cdp = FakeCdp([target(1), target(2)])
+    browser = make_manager(settings, cdp=cdp, clock=clock)
+    password_client.app.state.service._browser = browser
+    browser.acquire("panel")
+    before = browser.activate_tab(target(2).id)
+    generation = browser.generation
+    path = "/api/providers/anthropic/oauth"
+    result = password_client.post(path + "/start").json()
+    state = {"state": result["state"]}
+    assert result == {**state, "generation": generation}
+    assert cdp.targets[0].id == target(99).id and browser.tabs() == before
+    cdp.open_popup("https://provider.example/secret-callback")
+    assert cdp.targets[0].url.endswith("secret-callback") and browser.tabs() == before
+    assert password_client.post(path + "/start").status_code == 409
+    assert password_client.post(path + "/cancel", json={"state": "stale"}).is_success
+    assert len(cdp.targets) == 3
+    with pytest.raises(BrowserError):
+        browser.navigate("https://example.org/")
+    browser.acquire("other-panel")
+    browser.release("other-panel")
+    if outcome == "expiry":
+        clock.advance(301)
+        browser.acquire("panel")
+        browser.stop_if_idle()
+    elif outcome == "cancel":
+        assert password_client.post(path + "/cancel", json=state).is_success
+    else:
+        relays["anthropic"].oauth_states[state["state"]] = OAuthStatus(status=outcome)
+        assert password_client.post(path + "/status", json=state).json()["status"] == outcome
+    assert cdp.closed == [target(99).id]
+    assert browser.tabs() == before and browser.generation == generation
+    assert browser.status() == "running"
 
 
-def test_delayed_oauth_result_cannot_stop_newer_browser(password_client: TestClient) -> None:
-    first = password_client.post("/api/providers/anthropic/oauth/start").json()
-    second = password_client.post("/api/providers/openai/oauth/start").json()
-    response = password_client.get("/api/providers/anthropic/oauth/status", params={"state": first["state"]})
-    assert response.json()["status"] == "error"
-    active = password_client.get("/api/browser").json()
-    assert active["state"] == "running" and active["generation"] == second["generation"]
+def test_navigation_failure_closes_only_the_new_target(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    cdp = FakeCdp([target(1)])
+    browser = make_manager(settings, cdp=cdp)
+    browser.acquire("panel")
+    before = browser.tabs()
+
+    def fail(target_id: str, url: str) -> None:
+        raise CdpError("failed")
+
+    monkeypatch.setattr(cdp, "navigate_target", fail)
+    with pytest.raises(BrowserError):
+        browser.start_oauth("https://login.example", "anthropic", "state", 300)
+    assert browser.tabs() == before and cdp.closed == [target(99).id]

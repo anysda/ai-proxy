@@ -141,6 +141,7 @@ class ProviderService:
         self._database = database
         self._relay_factory = relay_factory
         self._browser = browser
+        self._oauth_start_lock = threading.Lock()
 
     # -- Reads ---------------------------------------------------------
 
@@ -162,24 +163,37 @@ class ProviderService:
 
     def oauth_start(self, provider: str) -> dict[str, object]:
         self._ensure_provider(provider)
-        with self._database.session() as connection:
-            account = store.get_account(connection, provider)
-        relay_name = None if account is None else account.relay_name
-        try:
-            start = self._relay(provider).oauth_start(provider, name=relay_name)
-        except RelayError as exc:
-            raise _relay_unavailable(exc) from exc
-        LOGGER.info("oauth start provider=%s relay_name=%s state_length=%d", provider, relay_name, len(start.state))
-        now = auth.utc_now()
-        with self._database.session() as connection:
-            store.begin_login(connection, provider, state=start.state, ends_at=now + OAUTH_LIFETIME, now=now)
-        try:
-            generation = self._browser.start(start.url, oauth_owner=(provider, start.state))
-        except BrowserError as exc:
+        with self._oauth_start_lock:
+            if self._browser.signing_in:
+                raise ServiceError(409, "oauth_busy", "Another sign-in is in progress.")
             with self._database.session() as connection:
-                store.clear_login(connection, provider, start.state)
-            raise ServiceError(409, "browser_unavailable", "The browser could not be started.") from exc
-        return {"url": start.url, "state": start.state, "generation": generation}
+                account = store.get_account(connection, provider)
+            relay_name = None if account is None else account.relay_name
+            try:
+                start = self._relay(provider).oauth_start(provider, name=relay_name)
+            except RelayError as exc:
+                raise _relay_unavailable(exc) from exc
+            try:
+                generation = self._browser.start_oauth(start.url, provider, start.state, OAUTH_LIFETIME.total_seconds())
+            except BrowserError as exc:
+                raise ServiceError(409, "browser_unavailable", "The sign-in window could not be opened.") from exc
+            now = auth.utc_now()
+            try:
+                with self._database.session() as connection:
+                    store.begin_login(connection, provider, state=start.state, ends_at=now + OAUTH_LIFETIME, now=now)
+            except sqlite3.Error:
+                self._browser.stop_oauth(provider, start.state)
+                raise
+            return {"state": start.state, "generation": generation}
+
+    def oauth_cancel(self, provider: str, state: str) -> None:
+        self._ensure_provider(provider)
+        with self._database.session() as connection:
+            store.clear_login(connection, provider, state)
+        try:
+            self._browser.stop_oauth(provider, state)
+        except BrowserError as exc:
+            raise _browser_unavailable(exc) from exc
 
     def oauth_status(self, provider: str, state: str) -> dict[str, object]:
         self._ensure_provider(provider)
@@ -461,12 +475,7 @@ class ProviderService:
         return _tabs_payload(view)
 
     def _finish_oauth(self, provider: str, state: str, *, status: str, message: str | None = None) -> dict[str, object]:
-        with self._database.session() as connection:
-            store.clear_login(connection, provider, state)
-        try:
-            self._browser.stop_oauth(provider, state)
-        except BrowserError:
-            LOGGER.warning("could not stop the browser after provider sign-in")
+        self.oauth_cancel(provider, state)
         payload: dict[str, object] = {"status": status}
         if message is not None:
             payload["message"] = message

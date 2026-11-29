@@ -8,6 +8,7 @@ import { browserTabsSchema } from '~/utils/schemas'
 import type { BrowserTabs } from '~/utils/schemas'
 
 const props = defineProps<{
+  active: boolean
   streamUrl: string
   state: 'starting' | 'running' | 'ended'
   generation?: number
@@ -182,7 +183,7 @@ onBeforeUnmount(stopTabsPolling)
     </div>
     <p v-if="actionError" role="alert" class="browser-error">{{ actionError }}</p>
     <div class="browser-stage">
-      <RemoteBrowser v-if="state === 'running'" :key="`${streamUrl}#${props.generation ?? 0}`" :stream-url="streamUrl" />
+      <RemoteBrowser v-if="state === 'running'" :key="`${streamUrl}#${props.generation ?? 0}`" :stream-url="streamUrl" :active="active" />
       <div v-else-if="state === 'ended'" class="browser-center">
         <UIcon name="i-lucide-unplug" class="size-5 text-dimmed" aria-hidden="true" />
         <UButton class="pill" label="Retry" @click="emit('retry')" />

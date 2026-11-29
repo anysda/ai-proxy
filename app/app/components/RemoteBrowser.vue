@@ -13,7 +13,7 @@ const PASTE_FALLBACK_MS = 150
 const CONNECT_ATTEMPTS = 10
 const CONNECT_RETRY_MS = 500
 
-const props = defineProps<{ streamUrl: string }>()
+const props = withDefaults(defineProps<{ streamUrl: string; active?: boolean }>(), { active: true })
 
 const target = ref<HTMLElement>()
 const pasteArea = ref<HTMLTextAreaElement>()
@@ -63,16 +63,16 @@ async function copyRemoteText(text: string) {
 
 function onRemoteClipboard(event: Event) {
   const text = (event as CustomEvent<{ text: string }>).detail.text
-  if (text === '') return
+  if (!props.active || text === '') return
   void copyRemoteText(text)
 }
 
 function onUserGesture() {
-  if (pendingRemoteText !== '') void copyRemoteText(pendingRemoteText)
+  if (props.active && pendingRemoteText !== '') void copyRemoteText(pendingRemoteText)
 }
 
 function forwardLocalText(text: string) {
-  if (text === '' || client === null) return
+  if (!props.active || text === '' || client === null) return
   client.clipboardPasteFrom(text)
   client.sendKey(KeySym.XK_Control_L, 'ControlLeft', true)
   client.sendKey(KeySym.XK_v, 'KeyV', true)
@@ -82,7 +82,7 @@ function forwardLocalText(text: string) {
 
 function restoreCanvasFocus() {
   pasteArea.value?.blur()
-  client?.focus()
+  if (props.active) client?.focus()
 }
 
 function clearPasteTimer() {
@@ -167,7 +167,7 @@ async function connect() {
       established = true
       setConnection('connected')
       // A late handshake must not take the Enter key from the address bar.
-      if (document.activeElement === document.body) next.focus()
+      if (props.active && document.activeElement === document.body) next.focus()
     })
     next.addEventListener('disconnect', () => {
       if (run !== generation || client !== next) return

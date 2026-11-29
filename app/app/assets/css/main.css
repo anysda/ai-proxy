@@ -246,13 +246,19 @@ div.light::after {
     transition: transform .32s var(--ease), width .32s var(--ease);
   }
 
+}
+
+@media (prefers-reduced-motion: no-preference) {
   .panel-wrap .provider-page :is(.head, .card) {
-    animation: block-in .24s ease-out backwards;
+    animation: block-in .48s cubic-bezier(.35, 0, .25, 1) backwards;
   }
+
+  .panel-wrap .provider-page .card { animation-delay: 30ms; }
+  .panel-wrap .provider-page .tokens-card { animation-delay: 60ms; }
 }
 
 @keyframes block-in {
-  from { opacity: .45; translate: 0 2px; }
+  from { opacity: .2; translate: 0 9px; }
   to { opacity: 1; translate: 0 0; }
 }
 
@@ -739,6 +745,16 @@ svg.i {
   flex-direction: column;
 }
 
+/* Keep noVNC scaled to a nonzero width while its route is hidden. */
+.browser-main[inert] {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 0;
+  padding-inline: inherit;
+  overflow: hidden;
+  visibility: hidden;
+}
+
 .browser-shell {
   display: flex;
   width: 100%;
@@ -1000,6 +1016,8 @@ svg.i {
 
 .remote-target canvas {
   display: block;
+  /* The viewer owns the pointer; no cursor sprite is painted into remote frames. */
+  cursor: default !important;
 }
 
 .remote-overlay {

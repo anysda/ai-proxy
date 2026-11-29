@@ -68,6 +68,13 @@ class TabsView:
     tabs: tuple[Target, ...]
 
 
+@dataclass
+class OAuthWindow:
+    owner: tuple[str, str]
+    expires_at: float
+    panel_tabs: TabsView | None = None
+
+
 class Systemctl(Protocol):
     """The subset of systemd control the API needs."""
 
@@ -196,10 +203,10 @@ class BrowserManager:
         self._documents: dict[str, float] = {}
         self._released: dict[str, float] = {}
         self._panel_generation: int | None = None
-        self._oauth_owner: tuple[str, str] | None = None
+        self._oauth: OAuthWindow | None = None
         self._order: list[str] = []
         self._popup_monitor: PopupMonitor | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         # Starting and stopping the unit must not interleave: a stop that runs
         # inside a start would leave a half-started unit.
         self._op_lock = threading.RLock()
@@ -235,10 +242,8 @@ class BrowserManager:
                 if state not in ("starting", "running"):
                     self._panel_generation = self.start(BROWSER_START_URL)
                     state = "running"
-                # An OAuth window belongs to its flow; only its own polls keep it alive.
-                if self._panel_generation == self._generation:
-                    self.touch()
-                    self._documents[document_id] = self._last_seen
+                self.touch()
+                self._documents[document_id] = self._last_seen
             return state, self._generation
 
     def release(self, document_id: str) -> None:
@@ -247,7 +252,12 @@ class BrowserManager:
             # pagehide can beat the original acquire through the HTTP worker pool.
             self._released[document_id] = self._clock.now()
             owned = self._documents.pop(document_id, None)
-            if owned is not None and not self._documents and self._panel_generation == self._generation:
+            if (
+                owned is not None
+                and not self._documents
+                and self._oauth is None
+                and self._panel_generation == self._generation
+            ):
                 self.stop(self._generation)
 
     def _expire_documents(self) -> None:
@@ -255,17 +265,67 @@ class BrowserManager:
         self._documents = {key: seen for key, seen in self._documents.items() if seen >= cutoff}
         self._released = {key: seen for key, seen in self._released.items() if seen >= cutoff}
 
+    @property
+    def signing_in(self) -> bool:
+        return self._oauth is not None
+
+    def start_oauth(self, url: str, provider: str, state: str, lifetime: float) -> int:
+        with self._op_lock, self._lock:
+            if self._oauth is not None:
+                raise BrowserError("another sign-in is in progress")
+            if self.status() != "running":
+                self._panel_generation = self.start(BROWSER_START_URL)
+            flow = OAuthWindow((provider, state), self._clock.now() + lifetime)
+            self._oauth = flow
+            try:
+                if self._popup_monitor is None:
+                    self._popup_monitor = self._cdp.monitor_popups(self._open_linked_tab)
+                flow.panel_tabs = self._current()
+                target = self._cdp.create_oauth_target()
+                self._popup_monitor.track_family(target)
+                self._cdp.navigate_target(target, url)
+                self._cdp.activate_target(target)
+            except (CdpError, BrowserError) as exc:
+                self.stop_oauth(provider, state)
+                raise BrowserError("could not open the sign-in window") from exc
+            self.touch()
+            return self._generation
+
     def stop_oauth(self, provider: str, state: str) -> None:
-        with self._op_lock:
-            if self._oauth_owner == (provider, state):
+        with self._op_lock, self._lock:
+            flow = self._oauth
+            if flow is None or flow.owner != (provider, state):
+                return
+            # Keep ownership on failure so the watcher retries the exact target.
+            flow.expires_at = self._clock.now()
+            deadline = self._clock.now() + TAB_TIMEOUT_SECONDS
+            closing: set[str] = set()
+            while True:
+                targets = {tab.id for tab in self._targets()}
+                owned = targets & self._oauth_targets()
+                if not owned:
+                    break
+                for target_id in owned - closing:
+                    self._call(self._cdp.close_target, target_id)
+                    closing.add(target_id)
+                if self._clock.now() >= deadline:
+                    raise BrowserError("the sign-in window did not close")
+                self._clock.sleep(TAB_POLL_SECONDS)
+            previous = flow.panel_tabs.active if flow.panel_tabs else None
+            if previous is not None and previous in targets:
+                self._call(self._cdp.activate_target, previous)
+            if self._popup_monitor:
+                self._popup_monitor.track_family(None)
+            self._oauth = None
+            if not self._documents and self._panel_generation == self._generation:
                 self.stop(self._generation)
 
-    def start(self, url: str, *, oauth_owner: tuple[str, str] | None = None) -> int:
+    def start(self, url: str) -> int:
         with self._op_lock:
             self._close_popup_monitor()
             self._generation += 1
             self._documents.clear()
-            self._oauth_owner = oauth_owner
+            self._oauth = None
             LOGGER.info(
                 "browser start unit=%s generation=%d host=%s",
                 self._settings.browser_unit,
@@ -308,7 +368,7 @@ class BrowserManager:
                 self._state = "error"
                 raise
             self._clean_stop = True
-            self._oauth_owner = None
+            self._oauth = None
             self._documents.clear()
             self._panel_generation = None
             self._state = "stopped"
@@ -323,6 +383,7 @@ class BrowserManager:
 
     def create_tab(self, url: str) -> TabsView:
         with self._lock:
+            self._require_panel_control()
             existing = {tab.id for tab in self._current().tabs}
             tab_id = self._open_window(url, existing)
             self._call(self._cdp.activate_target, tab_id)
@@ -330,6 +391,7 @@ class BrowserManager:
 
     def activate_tab(self, tab_id: str) -> TabsView:
         with self._lock:
+            self._require_panel_control()
             if not any(tab.id == tab_id for tab in self._current().tabs):
                 raise InvalidTab("the tab is not open")
             self._call(self._cdp.activate_target, tab_id)
@@ -337,6 +399,7 @@ class BrowserManager:
 
     def close_tab(self, tab_id: str) -> TabsView:
         with self._lock:
+            self._require_panel_control()
             view = self._current()
             if not any(tab.id == tab_id for tab in view.tabs):
                 raise InvalidTab("the tab is not open")
@@ -357,6 +420,7 @@ class BrowserManager:
     def navigate(self, url: str) -> TabsView:
         """Open a new app window at ``url`` and close the previously active one."""
         with self._lock:
+            self._require_panel_control()
             view = self._current()
             previous = view.active
             self._open_window(url, {tab.id for tab in view.tabs})
@@ -367,6 +431,7 @@ class BrowserManager:
 
     def update_active_page(self, action: PageAction) -> TabsView:
         with self._lock:
+            self._require_panel_control()
             view = self._current()
             if view.active is None:
                 raise InvalidTab("no tab is open")
@@ -383,6 +448,10 @@ class BrowserManager:
 
     def stop_if_idle(self) -> bool:
         with self._op_lock:
+            if self._oauth is not None:
+                if self._clock.now() < self._oauth.expires_at:
+                    return False
+                self.stop_oauth(*self._oauth.owner)
             if not self.idle_expired() or self.status() not in ("starting", "running"):
                 return False
             LOGGER.info("stopping idle browser unit %s", self._settings.browser_unit)
@@ -400,6 +469,10 @@ class BrowserManager:
     # -- Internals -----------------------------------------------------
 
     def _current(self, exclude: frozenset[str] = frozenset()) -> TabsView:
+        # New native popups may already appear in /json/list before the opener
+        # event arrives. Never expose their URL/title in a heartbeat response.
+        if self._oauth and self._oauth.panel_tabs is not None:
+            return self._oauth.panel_tabs
         visible = [tab for tab in self._targets() if tab.id not in exclude]
         ids = [tab.id for tab in visible]
         self._order = [item for item in self._order if item in ids]
@@ -407,6 +480,15 @@ class BrowserManager:
         by_id = {tab.id: tab for tab in visible}
         tabs = tuple(by_id[item] for item in self._order)
         return TabsView(active=visible[0].id if visible else None, tabs=tabs)
+
+    def _require_panel_control(self) -> None:
+        if self._oauth is not None:
+            raise BrowserError("the sign-in window has the browser focus")
+
+    def _oauth_targets(self) -> set[str]:
+        if self._oauth is None or self._popup_monitor is None:
+            return set()
+        return self._popup_monitor.family()
 
     def _targets(self) -> list[Target]:
         try:
@@ -431,9 +513,14 @@ class BrowserManager:
                 raise BrowserError("the browser did not open a tab within 10 seconds")
             self._clock.sleep(TAB_POLL_SECONDS)
 
-    def _open_linked_tab(self, url: str) -> None:
+    def _open_linked_tab(self, source: str, url: str) -> None:
         try:
-            self.create_tab(validate_url(url))
+            url = validate_url(url)
+            with self._lock:
+                if source in self._oauth_targets():
+                    self._call(lambda target: self._cdp.navigate_target(target, url), source)
+                elif any(tab.id == source for tab in self._current().tabs):
+                    self.create_tab(url)
         except (BrowserError, InvalidUrl) as exc:
             LOGGER.warning("linked tab was not opened: %s", type(exc).__name__)
 

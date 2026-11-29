@@ -86,8 +86,8 @@ test('shows the cold toolbar and preserves an address draft when the real tab ar
 })
 
 test('paints the RFB website even while tab metadata is unavailable', async ({ page }, testInfo) => {
-  await signIn(page)
   await page.route('**/api/browser/tabs', (route) => route.fulfill({ json: { tabs: [], active: null } }))
+  await signIn(page)
   await page.getByRole('link', { name: 'Browser' }).evaluate((link) => {
     link.addEventListener('click', () => performance.mark('browser-click'), { once: true })
   })

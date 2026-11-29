@@ -66,13 +66,16 @@ class Target:
 class PopupMonitor:
     """Keep one browser CDP session and route page open requests to a callback."""
 
-    def __init__(self, socket_url: str, on_open: Callable[[str], None]) -> None:
+    def __init__(self, socket_url: str, on_open: Callable[[str, str], None]) -> None:
         self._on_open = on_open
         self._ready = threading.Event()
         self._send_lock = threading.Lock()
         self._closing = False
         self._startup_error = False
         self._next_id = 0
+        self._family_lock = threading.Lock()
+        self._family: set[str] = set()
+        self._target_by_session: dict[str, str] = {}
         self._resume_by_command: dict[int, str] = {}
         self._app = websocket.WebSocketApp(
             socket_url,
@@ -89,6 +92,14 @@ class PopupMonitor:
         if self._startup_error:
             self.close()
             raise CdpError("the DevTools popup listener was rejected")
+
+    def track_family(self, root: str | None) -> None:
+        with self._family_lock:
+            self._family = {root} if root is not None else set()
+
+    def family(self) -> set[str]:
+        with self._family_lock:
+            return self._family.copy()
 
     def close(self) -> None:
         if self._closing:
@@ -150,16 +161,26 @@ class PopupMonitor:
             return
         if method == "Target.attachedToTarget":
             self._attach(params)
+        elif method == "Target.detachedFromTarget":
+            self._target_by_session.pop(str(params.get("sessionId")), None)
         elif method == "Runtime.bindingCalled" and params.get("name") == POPUP_BINDING:
             url = params.get("payload")
-            if isinstance(url, str):
-                self._on_open(url)
+            source = self._target_by_session.get(str(payload.get("sessionId")))
+            if isinstance(url, str) and source is not None:
+                self._on_open(source, url)
 
     def _attach(self, params: dict[str, object]) -> None:
         session_id = params.get("sessionId")
         target = params.get("targetInfo")
         if not isinstance(session_id, str) or not isinstance(target, dict) or target.get("type") != "page":
             return
+        target_id = str(target.get("targetId"))
+        self._target_by_session[session_id] = target_id
+        # Native popups (e.g. forms targeting a new window) bypass the page
+        # hook. Keep their lineage even if the opener closes before its child.
+        with self._family_lock:
+            if target.get("openerId") in self._family:
+                self._family.add(target_id)
         self._send("Runtime.enable", {}, session_id)
         # Without the Page domain Chrome acknowledges but does not run future-document scripts.
         self._send("Page.enable", {}, session_id)
@@ -196,7 +217,7 @@ PageAction = Literal["back", "reload"]
 
 
 def _page_command(
-    ws: websocket.WebSocket, command_id: int, method: str, params: dict[str, int] | None = None
+    ws: websocket.WebSocket, command_id: int, method: str, params: dict[str, object] | None = None
 ) -> dict[str, object]:
     ws.send(json.dumps({"id": command_id, "method": method, "params": params or {}}))
     while True:
@@ -252,6 +273,40 @@ class CdpClient:
     def close_target(self, target_id: str) -> None:
         self._request(f"/json/close/{target_id}")
 
+    def create_oauth_target(self) -> str:
+        # A blank fullscreen window keeps the relay URL out of argv, HTTP access
+        # logs and the browser start file. Chrome returns its exact target ID.
+        try:
+            with closing(
+                websocket.create_connection(self._browser_socket(), timeout=self._timeout, suppress_origin=True)
+            ) as ws:
+                result = _page_command(
+                    ws,
+                    1,
+                    "Target.createTarget",
+                    {
+                        "url": "about:blank",
+                        "newWindow": True,
+                        "windowState": "fullscreen",
+                    },
+                )
+        except (OSError, ValueError, websocket.WebSocketException) as exc:
+            raise CdpError("the DevTools window request failed") from exc
+        target_id = result.get("targetId")
+        if not isinstance(target_id, str) or not target_id:
+            raise CdpError("the new DevTools window has no target id")
+        return target_id
+
+    def navigate_target(self, target_id: str, url: str) -> None:
+        path = f"/devtools/page/{quote(target_id, safe='')}"
+        endpoint = self._client.base_url.copy_with(scheme="ws", path=path)
+        try:
+            with closing(websocket.create_connection(str(endpoint), timeout=self._timeout, suppress_origin=True)) as ws:
+                if "errorText" in _page_command(ws, 1, "Page.navigate", {"url": url}):
+                    raise CdpError("the sign-in page could not be opened")
+        except (OSError, ValueError, websocket.WebSocketException) as exc:
+            raise CdpError("the DevTools page request failed") from exc
+
     def update_page(self, target_id: str, action: PageAction) -> None:
         path = f"/devtools/page/{quote(target_id, safe='')}"
         url = self._client.base_url.copy_with(scheme="ws", path=path)
@@ -275,15 +330,18 @@ class CdpClient:
         except (OSError, ValueError, websocket.WebSocketException) as exc:
             raise CdpError("the DevTools page request failed") from exc
 
-    def monitor_popups(self, on_open: Callable[[str], None]) -> PopupMonitor:
+    def monitor_popups(self, on_open: Callable[[str, str], None]) -> PopupMonitor:
         """Intercept target=_blank and window.open in every existing and new page."""
+        return PopupMonitor(self._browser_socket(), on_open)
+
+    def _browser_socket(self) -> str:
         payload = self._json("/json/version")
         if not isinstance(payload, dict):
             raise CdpError("the DevTools version is not an object")
         socket_url = payload.get("webSocketDebuggerUrl")
         if not isinstance(socket_url, str) or not socket_url:
             raise CdpError("the DevTools version has no browser WebSocket")
-        return PopupMonitor(socket_url, on_open)
+        return socket_url
 
     def close(self) -> None:
         self._client.close()

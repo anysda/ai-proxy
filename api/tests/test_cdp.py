@@ -180,14 +180,14 @@ def test_popup_monitor_waits_for_the_init_script_before_resuming(
             lambda request: httpx.Response(200, json={"webSocketDebuggerUrl": "ws://127.0.0.1/devtools/browser"})
         )
     )
-    opened: list[str] = []
-    monitor = client.monitor_popups(opened.append)
+    opened: list[tuple[str, str]] = []
+    monitor = client.monitor_popups(lambda source, url: opened.append((source, url)))
     try:
         app = FakeWebSocketApp.instances[0]
         app.emit(
             {
                 "method": "Target.attachedToTarget",
-                "params": {"sessionId": "page-session", "targetInfo": {"type": "page"}},
+                "params": {"sessionId": "page-session", "targetInfo": {"type": "page", "targetId": "A"}},
             }
         )
         assert [command["method"] for command in app.commands] == [
@@ -205,9 +205,23 @@ def test_popup_monitor_waits_for_the_init_script_before_resuming(
         app.emit(
             {
                 "method": "Runtime.bindingCalled",
+                "sessionId": "page-session",
                 "params": {"name": "__aiProxyOpenTab", "payload": "https://claude.ai/login"},
             }
         )
-        assert opened == ["https://claude.ai/login"]
+        assert opened == [("A", "https://claude.ai/login")]
+        monitor.track_family("A")
+        for child, parent in [("B", "A"), ("C", "B"), ("Other", "unrelated")]:
+            app.emit(
+                {
+                    "method": "Target.attachedToTarget",
+                    "params": {
+                        "sessionId": child,
+                        "targetInfo": {"targetId": child, "openerId": parent, "type": "page"},
+                    },
+                }
+            )
+        assert monitor.family() == {"A", "B", "C"}
+
     finally:
         monitor.close()

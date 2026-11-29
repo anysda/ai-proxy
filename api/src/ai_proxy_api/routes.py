@@ -52,6 +52,10 @@ class TokenBody(BaseModel):
     label: str = Field(default="", max_length=LABEL_MAX_LENGTH)
 
 
+class OAuthBody(BaseModel):
+    state: str = Field(min_length=1, max_length=2048)
+
+
 class BrowserTabBody(BaseModel):
     url: str | None = Field(default=None, max_length=MAX_URL_LENGTH)
 
@@ -281,10 +285,15 @@ def oauth_start(provider: str, request: Request) -> JSONResponse:
     return _json(_service(request).oauth_start(provider))
 
 
-@router.get("/api/providers/{provider}/oauth/status")
-def oauth_status(provider: str, request: Request) -> JSONResponse:
-    state = request.query_params.get("state", "")
-    return _json(_service(request).oauth_status(provider, state))
+@router.post("/api/providers/{provider}/oauth/status")
+def oauth_status(provider: str, body: OAuthBody, request: Request) -> JSONResponse:
+    return _json(_service(request).oauth_status(provider, body.state))
+
+
+@router.post("/api/providers/{provider}/oauth/cancel")
+def oauth_cancel(provider: str, body: OAuthBody, request: Request) -> JSONResponse:
+    _service(request).oauth_cancel(provider, body.state)
+    return _json({"ok": True})
 
 
 @router.post("/api/providers/{provider}/account/logout")
