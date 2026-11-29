@@ -18,7 +18,6 @@ from ai_proxy_api.browser import (
     BrowserManager,
     InvalidTab,
     InvalidUrl,
-    LastTab,
     SystemctlRunner,
     TcpProbe,
     validate_tab_id,
@@ -397,11 +396,50 @@ def test_close_tab_removes_one_of_several(tmp_path: Path) -> None:
     assert view.active == second.id
 
 
-def test_close_tab_refuses_the_only_tab_and_unknown_ids(tmp_path: Path) -> None:
-    first = target(1)
-    manager = make_manager(make_settings(tmp_path), cdp=FakeCdp([first]))
-    with pytest.raises(LastTab):
+def test_last_tab_is_replaced_before_the_old_target_closes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, replacement = target(1), target(2, BROWSER_START_URL)
+    cdp = FakeCdp([first])
+    manager = make_manager(make_settings(tmp_path), cdp=cdp)
+
+    def open_window(action: str) -> None:
+        assert cdp.targets == [first]
+        assert action == f"new-tab\t{BROWSER_START_URL}"
+        cdp.targets.append(replacement)
+
+    monkeypatch.setattr(manager, "_send_action", open_window)
+    view = manager.close_tab(first.id)
+    assert cdp.closed == [first.id]
+    assert cdp.activated == [replacement.id]
+    assert cdp.targets == [replacement]
+    assert view.active == replacement.id
+    assert view == manager.tabs()
+
+
+@pytest.mark.parametrize("failure", ["open", "activate", "close", "still_open"])
+def test_failed_replacement_keeps_the_old_tab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    first, replacement = target(1), target(2, BROWSER_START_URL)
+    cdp = FakeCdp([first])
+    manager = make_manager(make_settings(tmp_path), cdp=cdp)
+
+    def fail(target_id: str) -> None:
+        raise CdpError("unavailable")
+
+    def open_window(action: str) -> None:
+        if failure != "open":
+            cdp.targets.append(replacement)
+
+    monkeypatch.setattr(manager, "_send_action", open_window)
+    if failure == "still_open":
+        monkeypatch.setattr(cdp, "close_target", lambda target_id: None)
+    elif failure != "open":
+        monkeypatch.setattr(cdp, failure + "_target", fail)
+    with pytest.raises(BrowserError):
         manager.close_tab(first.id)
+    assert first in manager.tabs().tabs
+
+
+def test_close_tab_refuses_unknown_ids(tmp_path: Path) -> None:
+    manager = make_manager(make_settings(tmp_path), cdp=FakeCdp([target(1)]))
     with pytest.raises(InvalidTab):
         manager.close_tab(target(9).id)
 

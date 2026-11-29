@@ -41,11 +41,13 @@ test('redirects the root to the VPN tab', async ({ page }) => {
   await expect(page).toHaveURL(/\/panel\/vpn$/)
 })
 
-test('logs out from the account menu', async ({ page }) => {
+test('logs out from the account menu and releases the prewarmed browser', async ({ page, request }) => {
   await signIn(page)
+  await expect.poll(async () => (await stubState(request)).browserState).toBe('running')
   await page.getByRole('button', { name: 'Account menu @admin' }).click()
   await page.getByRole('menuitem', { name: 'Log out' }).click()
   await expect(page).toHaveURL(/\/panel\/login$/)
+  expect((await stubState(request)).browserState).toBe('stopped')
   await page.goto('/panel/anthropic')
   await expect(page).toHaveURL(/\/panel\/login$/)
 })

@@ -121,10 +121,10 @@ def begin_login(
     )
 
 
-def clear_login(connection: sqlite3.Connection, provider: str) -> None:
+def clear_login(connection: sqlite3.Connection, provider: str, state: str) -> None:
     connection.execute(
-        "UPDATE account SET login_ends_at = NULL, oauth_state = NULL WHERE provider = ?",
-        (provider,),
+        "UPDATE account SET login_ends_at = NULL, oauth_state = NULL WHERE provider = ? AND oauth_state = ?",
+        (provider, state),
     )
 
 

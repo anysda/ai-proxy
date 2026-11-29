@@ -22,7 +22,6 @@ from .browser import (
     BrowserManager,
     InvalidTab,
     InvalidUrl,
-    LastTab,
     TabsView,
     validate_tab_id,
     validate_url,
@@ -175,12 +174,12 @@ class ProviderService:
         with self._database.session() as connection:
             store.begin_login(connection, provider, state=start.state, ends_at=now + OAUTH_LIFETIME, now=now)
         try:
-            self._browser.start(start.url)
+            generation = self._browser.start(start.url, oauth_owner=(provider, start.state))
         except BrowserError as exc:
             with self._database.session() as connection:
-                store.clear_login(connection, provider)
+                store.clear_login(connection, provider, start.state)
             raise ServiceError(409, "browser_unavailable", "The browser could not be started.") from exc
-        return {"url": start.url, "state": start.state}
+        return {"url": start.url, "state": start.state, "generation": generation}
 
     def oauth_status(self, provider: str, state: str) -> dict[str, object]:
         self._ensure_provider(provider)
@@ -191,7 +190,7 @@ class ProviderService:
         if account is None or account.oauth_state != state:
             raise ServiceError(400, "invalid_request", "Sign-in was not started.")
         if account.login_ends_at is None or account.login_ends_at <= auth.format_timestamp(auth.utc_now()):
-            return self._finish_oauth(provider, status="error", message=LINK_EXPIRED)
+            return self._finish_oauth(provider, state, status="error", message=LINK_EXPIRED)
         try:
             status = self._relay(provider).oauth_status(state)
         except RelayError as exc:
@@ -202,9 +201,9 @@ class ProviderService:
         LOGGER.info("oauth status provider=%s relay_status=%s", provider, status.status)
         if status.status == "done":
             self._refresh_account(provider)
-            return self._finish_oauth(provider, status="done")
+            return self._finish_oauth(provider, state, status="done")
         message = LINK_EXPIRED if "expired" in (status.message or "").lower() else "Sign-in failed."
-        return self._finish_oauth(provider, status="error", message=message)
+        return self._finish_oauth(provider, state, status="error", message=message)
 
     def disconnect(self, provider: str) -> None:
         self._ensure_provider(provider)
@@ -323,6 +322,19 @@ class ProviderService:
             store.delete_token_row(connection, token.id)
 
     # -- Browser -------------------------------------------------------
+
+    def browser_acquire(self, document_id: str) -> dict[str, object]:
+        try:
+            state, generation = self._browser.acquire(document_id)
+        except BrowserError as exc:
+            raise ServiceError(503, "browser_failed", "The browser could not be started.") from exc
+        return {"state": state, "stream_url": self._settings.stream_url, "generation": generation}
+
+    def browser_release(self, document_id: str) -> None:
+        try:
+            self._browser.release(document_id)
+        except BrowserError as exc:
+            raise ServiceError(503, "browser_failed", "The browser could not be stopped.") from exc
 
     def browser_start(self) -> dict[str, object]:
         # A fresh start on every call gives the page a new generation, so a
@@ -444,17 +456,15 @@ class ProviderService:
             raise ServiceError(400, "invalid_url", "Invalid URL.") from exc
         except InvalidTab as exc:
             raise ServiceError(400, "invalid_tab", "Invalid tab.") from exc
-        except LastTab as exc:
-            raise ServiceError(409, "last_tab", "Cannot close the last tab") from exc
         except BrowserError as exc:
             raise _browser_unavailable(exc) from exc
         return _tabs_payload(view)
 
-    def _finish_oauth(self, provider: str, *, status: str, message: str | None = None) -> dict[str, object]:
+    def _finish_oauth(self, provider: str, state: str, *, status: str, message: str | None = None) -> dict[str, object]:
         with self._database.session() as connection:
-            store.clear_login(connection, provider)
+            store.clear_login(connection, provider, state)
         try:
-            self._browser.stop()
+            self._browser.stop_oauth(provider, state)
         except BrowserError:
             LOGGER.warning("could not stop the browser after provider sign-in")
         payload: dict[str, object] = {"status": status}

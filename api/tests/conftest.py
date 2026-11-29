@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from ai_proxy_api import auth
 from ai_proxy_api.app import create_app
-from ai_proxy_api.browser import BrowserError, BrowserState, InvalidTab, LastTab, TabsView
+from ai_proxy_api.browser import BROWSER_START_URL, BrowserError, BrowserState, InvalidTab, TabsView
 from ai_proxy_api.cdp import PageAction, Target
 from ai_proxy_api.db import Database
 from ai_proxy_api.relay import Credential, OAuthStart, OAuthStatus, RelayError
@@ -103,12 +103,18 @@ class FakeBrowser:
         self.generation = 0
         self.stop_generations: list[int | None] = []
 
-    def start(self, url: str) -> None:
+    def start(self, url: str, *, oauth_owner: tuple[str, str] | None = None) -> int:
         if self.fail:
             raise BrowserError("browser failed")
         self.generation += 1
         self.opened.append(url)
         self.running = True
+        self.oauth_owner = oauth_owner
+        return self.generation
+
+    def stop_oauth(self, provider: str, state: str) -> None:
+        if self.oauth_owner == (provider, state):
+            self.stop(self.generation)
 
     def stop(self, generation: int | None = None) -> None:
         self.stop_generations.append(generation)
@@ -148,7 +154,7 @@ class FakeBrowser:
         if not any(item.id == tab_id for item in self.items):
             raise InvalidTab("the tab is not open")
         if len(self.items) == 1:
-            raise LastTab("the only tab cannot be closed")
+            self._add_tab(BROWSER_START_URL)
         self.items = [item for item in self.items if item.id != tab_id]
         if self.active == tab_id:
             self.active = self.items[0].id

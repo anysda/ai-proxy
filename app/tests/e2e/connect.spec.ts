@@ -88,6 +88,23 @@ test('signs in again when the account needs it', async ({ page, request }) => {
   await expect(page.getByText('Connected', { exact: true })).toBeVisible()
 })
 
+test('opening and closing another panel does not replace an active sign-in browser', async ({ page, context, request }) => {
+  await seedStub(request, { oauth: { mode: 'pending' } })
+  await signIn(page)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expectLiveStream(page.getByRole('dialog'))
+  const before = await stubState(request)
+  const second = await context.newPage()
+  const acquired = second.waitForResponse(response => new URL(response.url()).pathname === '/api/browser/acquire')
+  await second.goto('/panel/vpn')
+  expect((await acquired).ok()).toBe(true)
+  await second.close({ runBeforeUnload: true })
+  await expectLiveStream(page.getByRole('dialog'))
+  expect(await stubState(request)).toMatchObject({
+    browserState: 'running', tabs: before.tabs, startRequests: before.startRequests, stopRequests: before.stopRequests
+  })
+})
+
 test('closing the sign-in window stops its own browser', async ({ page, request }) => {
   await seedStub(request, { oauth: { mode: 'pending' }, browser: { readyPolls: 1 } })
   await signIn(page)

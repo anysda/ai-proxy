@@ -104,6 +104,7 @@ def test_oauth_start_opens_the_browser(password_client: TestClient, relays, brow
     assert response.json() == {
         "url": relays["anthropic"].start_result.url,
         "state": relays["anthropic"].start_result.state,
+        "generation": 1,
     }
     assert browser.opened == [relays["anthropic"].start_result.url]
 

@@ -165,6 +165,9 @@ settings:
 overrides:
   oxc-parser: 0.159.0
 
+patchedDependencies:
+  '@novnc/novnc@1.5.0': 45f668cedd3ad161f3179a1a9feca239efb98674c6902ba49970e1e1c2ea1429
+
 importers:
 
   .:
@@ -174,7 +177,7 @@ importers:
         version: 5.3.0
       '@novnc/novnc':
         specifier: 1.5.0
-        version: 1.5.0
+        version: 1.5.0(patch_hash=45f668cedd3ad161f3179a1a9feca239efb98674c6902ba49970e1e1c2ea1429)
       '@nuxt/ui':
         specifier: 4.13.1
         version: 4.13.1(71f13cddf1d4ae310a9fab0cb12be806)
@@ -5916,7 +5919,7 @@ snapshots:
       '@nodelib/fs.scandir': 2.1.5
       fastq: 1.20.3
 
-  '@novnc/novnc@1.5.0': {}
+  '@novnc/novnc@1.5.0(patch_hash=45f668cedd3ad161f3179a1a9feca239efb98674c6902ba49970e1e1c2ea1429)': {}
 
   '@nuxt/cli@4.1.0(@nuxt/schema@4.7.0)(jiti@2.7.0)(oxc-parser@0.159.0)(rolldown@1.2.19)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:

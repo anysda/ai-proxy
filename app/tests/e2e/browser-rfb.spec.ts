@@ -84,6 +84,12 @@ test('Russian typing, paste and copy survive the real X11 selection and focused 
         await page.evaluate((value) => navigator.clipboard.writeText(value), pasted)
         await canvas.press('Control+v')
         await expect(field).toHaveValue(pasted)
+
+        // One large local wheel event must deliver multiple remote notches, not one.
+        await site.setContent('<main style="height:10000px"></main>')
+        await canvas.hover()
+        await page.mouse.wheel(0, 300)
+        await expect.poll(() => site.evaluate(() => window.scrollY)).toBeGreaterThan(200)
       } finally {
         await remote.close()
       }

@@ -89,14 +89,12 @@ test('local cold start and input to a changed remote Chromium frame', async ({ p
     const state = { state: 'running', generation: 1, stream_url: `ws://127.0.0.1:${port}/websockify` }
     await resetStub(request)
     expect((await page.request.post('/api/login', { data: { password: PASSWORD } })).ok()).toBe(true)
-    await page.goto('/panel/anthropic')
-    await page.getByRole('link', { name: 'Browser' }).waitFor()
     let ready = false
     for (const endpoint of ['browser', 'browser/heartbeat']) {
       await page.route(`**/api/${endpoint}`, route => route.fulfill({ json: ready ? state : { ...state, state: 'starting', stream_url: '' } }))
     }
-    await page.route('**/api/browser/start', async route => {
-      if (unit) throw new Error('Unexpected duplicate browser start')
+    await page.route('**/api/browser/acquire', async route => {
+      if (unit) return route.fulfill({ json: ready ? state : { ...state, state: 'starting', stream_url: '' } })
       unit = spawn(join(dir, 'start.sh'), [], { detached: true, stdio: 'ignore', env: {
         ...process.env, PATH: `${dir}:${process.env.PATH}`, LOCAL_CHROME: chromium.executablePath()
       } })
@@ -113,7 +111,23 @@ test('local cold start and input to a changed remote Chromium frame', async ({ p
       ready = true
       await route.fulfill({ json: state })
     })
-    const coldMs = await measureFrame(page, 'click', 0, () => page.getByRole('link', { name: 'Browser' }).click())
+    await page.addInitScript(() => {
+      const sample = () => {
+        const canvas = document.querySelector<HTMLCanvasElement>('.remote-target canvas')
+        if (canvas?.width === 1280) {
+          const pixel = canvas.getContext('2d')!.getImageData(640, 400, 1, 1).data
+          if (pixel[1]! - pixel[0]! > 70 && pixel[1]! - pixel[2]! > 55) {
+            performance.mark('first-remote-frame')
+            return
+          }
+        }
+        requestAnimationFrame(sample)
+      }
+      requestAnimationFrame(sample)
+    })
+    await page.goto('/panel/browser')
+    const cold = await page.waitForFunction(() => performance.getEntriesByName('first-remote-frame')[0]?.startTime)
+    const coldMs = await cold.jsonValue()
     const canvas = page.locator('.remote-target canvas')
     const box = await canvas.boundingBox()
     if (!box) throw new Error('Missing real framebuffer')

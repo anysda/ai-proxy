@@ -10,6 +10,7 @@ import contextlib
 import ipaddress
 import logging
 from typing import cast
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -57,6 +58,10 @@ class BrowserTabBody(BaseModel):
 
 class BrowserNavigateBody(BaseModel):
     url: str = Field(default="", max_length=MAX_URL_LENGTH)
+
+
+class BrowserDocumentBody(BaseModel):
+    document_id: UUID
 
 
 class BrowserStopBody(BaseModel):
@@ -335,6 +340,17 @@ def delete_vpn_key(key_id: int, request: Request) -> JSONResponse:
 @router.get("/api/browser")
 def browser_state(request: Request) -> JSONResponse:
     return _json(_service(request).browser_state())
+
+
+@router.post("/api/browser/acquire")
+def browser_acquire(body: BrowserDocumentBody, request: Request) -> JSONResponse:
+    return _json(_service(request).browser_acquire(str(body.document_id)))
+
+
+@router.post("/api/browser/release")
+def browser_release(body: BrowserDocumentBody, request: Request) -> JSONResponse:
+    _service(request).browser_release(str(body.document_id))
+    return _json({"ok": True})
 
 
 @router.post("/api/browser/start")

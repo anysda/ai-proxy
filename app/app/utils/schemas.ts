@@ -62,6 +62,7 @@ export const authMethodsSchema = z.object({
 export type AuthMethods = z.infer<typeof authMethodsSchema>
 
 export const oauthStartSchema = z.object({
+  generation: z.number().int().positive(),
   url: z.string(),
   state: z.string()
 })

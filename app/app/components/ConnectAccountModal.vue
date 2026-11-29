@@ -48,15 +48,14 @@ function clearTimers() {
 function stopBrowser() {
   if (stopped) return
   stopped = true
-  const generation = browserGeneration.value > 0 ? browserGeneration.value : undefined
-  const body = generation === undefined ? {} : { generation }
-  void api.post('/api/browser/stop', body, browserStateSchema).catch(() => undefined)
+  if (!browserGeneration.value) return
+  void api.post('/api/browser/stop', { generation: browserGeneration.value }, browserStateSchema).catch(() => undefined)
 }
 
 function stopBrowserOnUnload() {
   if (stopped) return
   stopped = true
-  stopBrowserBeacon(browserGeneration.value > 0 ? browserGeneration.value : undefined)
+  if (browserGeneration.value) stopBrowserBeacon(browserGeneration.value)
 }
 
 function fail(reason: unknown) {
@@ -119,7 +118,10 @@ async function waitForStream(run: number) {
       if (run !== generation || failed.value || expired.value) return
       if (browser.state === 'running' && browser.stream_url) {
         streamUrl.value = browser.stream_url
-        browserGeneration.value = browser.generation
+        if (browser.generation !== browserGeneration.value) {
+          fail(new Error('Sign-in session ended'))
+          return
+        }
         phase.value = 'streaming'
         return
       }
@@ -158,10 +160,11 @@ async function begin() {
       {},
       oauthStartSchema
     )
-    if (run !== generation) {
-      if (!active) void api.post('/api/browser/stop', {}, browserStateSchema).catch(() => undefined)
+    if (run !== generation || stopped) {
+      void api.post('/api/browser/stop', { generation: started.generation }, browserStateSchema).catch(() => undefined)
       return
     }
+    browserGeneration.value = started.generation
     state.value = started.state
     statusTimer = setInterval(() => void pollStatus(run), STATUS_POLL_MS)
     void pollStatus(run)
@@ -181,8 +184,14 @@ function onKeydown(event: KeyboardEvent) {
   finish()
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown, true))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown, true)
+  window.addEventListener('pagehide', stopBrowserOnUnload)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('pagehide', stopBrowserOnUnload)
+})
 
 watch(
   open,

@@ -157,7 +157,7 @@ async function connect() {
     next.clipViewport = false
     next.dragViewport = false
     next.resizeSession = false
-    next.showDotCursor = true
+    next.showDotCursor = false
     next.qualityLevel = 6
     next.compressionLevel = 2
     next.addEventListener('clipboard', onRemoteClipboard)

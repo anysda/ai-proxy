@@ -7,7 +7,7 @@ test.beforeEach(async ({ request }) => {
   await resetStub(request)
 })
 
-test('prefetches panel data after sign-in without starting Browser', async ({ page, request }) => {
+test('prefetches panel data and prewarms Browser on VPN after sign-in', async ({ page, request }) => {
   const reads: string[] = []
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname
@@ -19,10 +19,9 @@ test('prefetches panel data after sign-in without starting Browser', async ({ pa
   for (const path of READ_PATHS) {
     await expect.poll(() => reads.filter((read) => read === path).length).toBe(1)
   }
-  const state = await stubState(request)
-  expect(state.startRequests).toBe(0)
-  expect(state.heartbeats).toBe(0)
-  expect(state.browserState).toBe('stopped')
+  await expect.poll(async () => (await stubState(request)).browserState).toBe('running')
+  expect((await stubState(request)).startRequests).toBe(1)
+  await expect(page.getByTestId('remote-browser-screen')).toHaveCount(0)
 })
 
 test('shows cached VPN keys on a revisit and refetches after delete', async ({ page, request }) => {

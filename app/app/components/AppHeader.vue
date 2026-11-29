@@ -114,8 +114,7 @@ async function logout() {
     <div class="hr">
       <UDropdownMenu :items="menu" :content="{ align: 'end' }">
         <button type="button" class="me" aria-label="Account menu @admin">
-          <i aria-hidden="true">A</i>
-          <div>@admin</div>
+          @admin
         </button>
       </UDropdownMenu>
     </div>

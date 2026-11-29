@@ -149,14 +149,18 @@ def test_close_tab_removes_one_of_two(password_client: TestClient, browser: Fake
     assert browser.items[0].id == second
 
 
-def test_close_the_last_tab_is_refused(password_client: TestClient) -> None:
+def test_close_the_last_tab_returns_a_new_active_start_page(password_client: TestClient) -> None:
     start_browser(password_client)
     only = open_tab(password_client, "https://example.com/only")[0]
 
     response = password_client.delete(f"/api/browser/tabs/{only}")
 
-    assert response.status_code == 409
-    assert response.json() == {"error": "last_tab", "message": "Cannot close the last tab"}
+    assert response.status_code == 200
+    view = response.json()
+    (replacement,) = view["tabs"]
+    assert replacement["url"] == BROWSER_START_URL
+    assert view["active"] == replacement["id"] != only
+    assert password_client.get("/api/browser/tabs").json() == view
 
 
 def test_close_an_unknown_tab_is_refused(password_client: TestClient) -> None:

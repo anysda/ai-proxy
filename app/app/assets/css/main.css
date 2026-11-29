@@ -247,21 +247,12 @@ div.light::after {
   }
 
   .panel-wrap .provider-page :is(.head, .card) {
-    animation: block-in .32s var(--ease) backwards;
-  }
-
-  .panel-wrap .provider-grid > :nth-child(2),
-  .panel-wrap .provider-page > .card {
-    animation-delay: 40ms;
-  }
-
-  .panel-wrap .provider-page > .tokens-card {
-    animation-delay: 80ms;
+    animation: block-in .24s ease-out backwards;
   }
 }
 
 @keyframes block-in {
-  from { opacity: 0; translate: 0 8px; }
+  from { opacity: .45; translate: 0 2px; }
   to { opacity: 1; translate: 0 0; }
 }
 
@@ -275,18 +266,17 @@ div.light::after {
 button.me {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 4px 14px 4px 4px;
+  min-height: 36px;
+  padding: 0 14px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: rgba(var(--fg), .04);
   color: var(--t1);
   cursor: pointer;
-  font: inherit;
+  font: 500 12px var(--font-sans);
   transition: transform .16s var(--ease);
 }
 
-.me i,
 .av {
   display: grid;
   width: 30px;
@@ -299,11 +289,6 @@ button.me {
   font-size: 12px;
   font-style: normal;
   font-weight: 600;
-}
-
-.me div {
-  font-size: 12px;
-  line-height: 1.25;
 }
 
 button.me:active {
@@ -825,6 +810,7 @@ svg.i {
 .btab {
   display: flex;
   flex: none;
+  width: 11rem;
   align-items: center;
   border-radius: 999px;
   color: var(--t2);
@@ -845,7 +831,9 @@ svg.i {
 }
 
 .btab-label {
-  max-width: 180px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
   padding: 6px 4px 6px 14px;
   overflow: hidden;
   border: 0;
@@ -1126,18 +1114,7 @@ svg.i {
     padding-inline: 12px;
   }
 
-  button.me {
-    padding-right: 4px;
-  }
 
-  button.me div {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
 }
 
 @media (max-width: 720px) {

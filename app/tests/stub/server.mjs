@@ -83,6 +83,10 @@ export function createState() {
       browser: { ...DEFAULT_BROWSER }
     },
     browser: { state: 'stopped', readyPolls: 0, generation: 0 },
+    documents: new Set(),
+    released: new Set(),
+    panelGeneration: null,
+    panelReady: null,
     vpnKeys: [],
     vpnKeySeq: 0,
     tabs: [],
@@ -383,6 +387,44 @@ async function handleApi(request, response, url) {
     return
   }
 
+  if (method === 'POST' && ['/api/browser/acquire', '/api/browser/release'].includes(pathname)) {
+    const { document_id: id } = await readBody(request)
+    if (typeof id !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)) {
+      sendJson(response, 400, { error: 'invalid_body', message: 'Invalid document ID' })
+      return
+    }
+    if (pathname === '/api/browser/release') {
+      stub.released.add(id)
+      if (stub.documents.delete(id) && !stub.documents.size && stub.panelGeneration === stub.browser.generation) {
+        stub.counters.stop += 1
+        stub.browser.state = 'stopped'
+        stub.panelGeneration = null
+        clearTabs()
+      }
+      sendJson(response, 200, { ok: true })
+      return
+    }
+    if (!stub.released.has(id)) {
+      stub.counters.heartbeat += 1
+      if (!['running', 'starting'].includes(stub.browser.state)) {
+        const generation = ++stub.browser.generation
+        stub.documents.clear()
+        stub.panelGeneration = generation
+        stub.counters.start += 1
+        stub.browser.state = 'starting'
+        resetTabs()
+        const browser = stub.browser
+        stub.panelReady = new Promise(resolve => setTimeout(resolve, stub.scenario.browser.startDelayMs)).then(() => {
+          if (stub.browser === browser && stub.panelGeneration === generation) browser.state = 'running'
+        })
+      }
+      stub.documents.add(id)
+      await stub.panelReady
+    }
+    sendJson(response, 200, browserView(request))
+    return
+  }
+
   if (pathname === '/api/browser/start' && method === 'POST') {
     await readBody(request)
     if (stub.browser.state !== 'running') {
@@ -459,10 +501,7 @@ async function handleApi(request, response, url) {
       return
     }
     if (tabRoute[2] === undefined && method === 'DELETE') {
-      if (stub.tabs.length <= 1) {
-        sendJson(response, 409, { error: 'last_tab', message: 'Cannot close the last tab' })
-        return
-      }
+      if (stub.tabs.length === 1) stub.tabs.push(makeTab(DEFAULT_TAB_URL))
       stub.counters.tabClose += 1
       const index = stub.tabs.indexOf(tab)
       stub.tabs.splice(index, 1)
@@ -566,6 +605,9 @@ async function handleApi(request, response, url) {
     if (rest[0] === 'oauth' && rest[1] === 'start' && method === 'POST') {
       await readBody(request)
       stub.oauthSeq += 1
+      stub.browser.generation += 1
+      stub.panelGeneration = null
+      stub.documents.clear()
       stub.oauth = {
         provider,
         state: `state-${stub.oauthSeq}`,
@@ -579,7 +621,7 @@ async function handleApi(request, response, url) {
       stub.browser.readyPolls = stub.scenario.browser.readyPolls
       resetTabs()
       stub.counters.start += 1
-      sendJson(response, 200, { url: 'https://claude.ai/oauth/stub', state: stub.oauth.state })
+      sendJson(response, 200, { url: 'https://claude.ai/oauth/stub', state: stub.oauth.state, generation: stub.browser.generation })
       return
     }
 

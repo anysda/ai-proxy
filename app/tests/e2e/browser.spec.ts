@@ -36,16 +36,53 @@ async function expectRunning(page: Page): Promise<void> {
   }
 }
 
-test('starts automatically with a short loading state and stops on a route change', async ({ page, request }) => {
-  await seedStub(request, { browser: { startDelayMs: 1_200 } })
+test('keeps remote tabs and heartbeat across panel navigation', async ({ page, request }) => {
+  await page.clock.install()
+  const leases = new Set<string>()
+  page.on('request', req => {
+    if (new URL(req.url()).pathname === '/api/browser/acquire') leases.add(req.postDataJSON().document_id)
+  })
   await openBrowser(page)
-  await expect(page.getByTestId('browser-loading')).toBeVisible()
   await expectRunning(page)
-  await expect(page.locator('iframe')).toHaveCount(0)
-  await expect.poll(async () => (await stubState(request)).heartbeats).toBeGreaterThan(0)
+  await page.getByRole('button', { name: 'New tab' }).click()
+  await expect(page.getByRole('tab')).toHaveCount(2)
+  const before = await stubState(request)
 
   await page.getByRole('link', { name: 'Anthropic' }).click()
-  await expect.poll(async () => (await stubState(request)).stopRequests).toBeGreaterThan(0)
+  await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible()
+  const renewed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/browser/acquire')
+  await page.clock.fastForward(30_000)
+  expect((await renewed).ok()).toBe(true)
+  await page.getByRole('link', { name: 'Browser' }).click()
+  await expectRunning(page)
+  await expect(page.getByRole('tab')).toHaveCount(2)
+  expect(leases.size).toBe(1)
+  expect((await stubState(request)).startRequests).toBe(1)
+  expect(await stubState(request)).toMatchObject({ tabs: before.tabs, activeTab: before.activeTab, stopRequests: 0 })
+})
+
+test('shows the cold toolbar and preserves an address draft when the real tab arrives', async ({ page, request }) => {
+  let release!: () => void
+  const hold = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/browser/acquire', async (route) => { await hold; await route.continue() })
+  const address = page.getByLabel('Address or search')
+  try {
+    await openBrowser(page)
+    await expect(page.getByRole('tab', { name: /DuckDuckGo.*Starting/ })).toBeDisabled()
+    await expect(page.getByTestId('remote-browser-screen')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Reload' })).toBeDisabled()
+    await expect(address).toHaveValue('https://duckduckgo.com/')
+    await address.fill('example.org')
+    await address.press('Enter')
+    await address.blur()
+  } finally {
+    release()
+  }
+  await expect(page.getByRole('tab', { selected: true })).toBeEnabled()
+  await expect(address).toHaveValue('example.org')
+  expect((await stubState(request)).navigateRequests).toBe(0)
+  await address.press('Enter')
+  await expect(address).toHaveValue('https://example.org')
 })
 
 test('paints the RFB website even while tab metadata is unavailable', async ({ page }, testInfo) => {
@@ -104,6 +141,8 @@ test('opens each shortcut in a new remote tab without contacting its site locall
     await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', url)
     await expect(address).toHaveValue(url)
   }
+  const widths = await page.locator('.btab').evaluateAll((items) => items.map((el) => el.getBoundingClientRect().width))
+  expect(new Set(widths).size).toBe(1)
   await tabs.first().click()
   await expect(address).toHaveValue('https://duckduckgo.com/')
   expect(context.pages()).toHaveLength(1)
@@ -130,6 +169,7 @@ test('keeps shortcuts at the right above Back, Reload and the address', async ({
 
 test('goes back and reloads the active remote tab without leaving the panel', async ({ page }) => {
   await openBrowser(page)
+  await expect(page.getByRole('tab', { selected: true })).toBeEnabled()
   const address = page.getByLabel('Address or search')
   await address.fill('example.com')
   await address.press('Enter')
@@ -148,7 +188,7 @@ test('goes back and reloads the active remote tab without leaving the panel', as
 test('a late poll cannot switch back after a tab action', async ({ page }) => {
   await openBrowser(page)
   const tabs = page.getByRole('tab')
-  await expect(tabs).toHaveCount(1)
+  await expect(page.getByRole('tab', { selected: true })).toBeEnabled()
   let release!: () => void
   const hold = new Promise<void>((resolve) => { release = resolve })
   let sampled!: () => void
@@ -206,7 +246,7 @@ test('restores the current address on Escape', async ({ page }) => {
   await expect(address).toHaveValue('https://duckduckgo.com/')
 })
 
-test('closes a tab and disables closing the last one', async ({ page, request }) => {
+test('closes a tab and replaces the last one with a new active DuckDuckGo target', async ({ page, request }) => {
   await openBrowser(page)
   await expectRunning(page)
   await page.getByRole('button', { name: 'New tab' }).click()
@@ -215,8 +255,18 @@ test('closes a tab and disables closing the last one', async ({ page, request })
   await page.getByRole('button', { name: /Close/ }).nth(1).click()
   await expect.poll(async () => (await stubState(request)).closeTabRequests).toBe(1)
   await expect(page.getByRole('tab')).toHaveCount(1)
-  await expect(page.getByRole('button', { name: /Close/ })).toBeDisabled()
-  await expect(page.getByLabel('Address or search')).toHaveValue('https://duckduckgo.com/')
+  const address = page.getByLabel('Address or search')
+  await address.fill('example.org')
+  await address.press('Enter')
+  await expect(address).toHaveValue('https://example.org')
+  const old = (await stubState(request)).activeTab
+  await page.getByRole('button', { name: /Close/ }).click()
+  await expect(address).toHaveValue('https://duckduckgo.com/')
+  const state = await stubState(request)
+  expect(state.closeTabRequests).toBe(2)
+  expect(state.activeTab).not.toBe(old)
+  expect(state.tabs.map(({ id }) => id)).toEqual([state.activeTab])
+  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', 'https://duckduckgo.com/')
 })
 
 test('retries after the RFB connection is lost', async ({ page, request }) => {
@@ -338,12 +388,26 @@ test('reads the clipboard when no paste event follows the keydown', async ({ pag
   ])
 })
 
-test('stops the browser on pagehide', async ({ page, request }) => {
-  await openBrowser(page)
-  await expectRunning(page)
+test('releases on VPN reload, prewarms again, and releases on document unload', async ({ page, request, browserName }) => {
+  await signIn(page, 'VPN')
+  await expect.poll(async () => (await stubState(request)).browserState).toBe('running')
+  const acquired = page.waitForResponse(response => new URL(response.url()).pathname === '/api/browser/acquire')
+  await page.reload()
+  expect((await acquired).ok()).toBe(true)
+  await expect.poll(async () => (await stubState(request)).browserState).toBe('running')
+  // Closing the final automated Firefox/WebKit tab can discard queued beacons.
+  // A cross-document navigation exercises actual pagehide on those engines.
+  if (browserName === 'chromium') await page.close({ runBeforeUnload: true })
+  else await page.goto('about:blank')
+  await expect.poll(async () => (await stubState(request)).browserState).toBe('stopped')
+})
 
-  await page.goto('/panel/login')
-  await expect.poll(async () => (await stubState(request)).stopRequests).toBeGreaterThan(0)
+test('releases the document while its initial browser acquisition is pending', async ({ page, request }) => {
+  await seedStub(request, { browser: { startDelayMs: 2_000 } })
+  await signIn(page, 'VPN')
+  await expect.poll(async () => (await stubState(request)).browserState).toBe('starting')
+  await page.goto('about:blank')
+  await expect.poll(async () => (await stubState(request)).browserState).toBe('stopped')
 })
 
 type PopupState = {

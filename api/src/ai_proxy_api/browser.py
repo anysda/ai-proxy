@@ -60,10 +60,6 @@ class InvalidTab(ValueError):
     """The tab id does not name a Chrome page target."""
 
 
-class LastTab(RuntimeError):
-    """The only tab of the browser cannot be closed."""
-
-
 @dataclass(frozen=True)
 class TabsView:
     """The active target id and the tabs in their stable panel order."""
@@ -197,12 +193,16 @@ class BrowserManager:
         # Every start gets a new number. A delayed stop beacon from the page
         # that has just been left must not kill the browser a new page started.
         self._generation = 0
+        self._documents: dict[str, float] = {}
+        self._released: dict[str, float] = {}
+        self._panel_generation: int | None = None
+        self._oauth_owner: tuple[str, str] | None = None
         self._order: list[str] = []
         self._popup_monitor: PopupMonitor | None = None
         self._lock = threading.Lock()
         # Starting and stopping the unit must not interleave: a stop that runs
         # inside a start would leave a half-started unit.
-        self._op_lock = threading.Lock()
+        self._op_lock = threading.RLock()
 
     @property
     def generation(self) -> int:
@@ -213,23 +213,59 @@ class BrowserManager:
     def status(self) -> BrowserState:
         if self._state == "starting":
             return "starting"
-        if self._systemctl.is_active(self._settings.browser_unit):
-            self._clean_stop = False
-            self._state = "running"
-            return "running"
-        if self._state == "error":
-            return "error"
-        if self._clean_stop:
-            self._state = "stopped"
-            return "stopped"
-        result = self._systemctl.result(self._settings.browser_unit)
-        self._state = "stopped" if result in ("", "success", "oom-kill") else "error"
-        return self._state
+        with self._op_lock:
+            if self._systemctl.is_active(self._settings.browser_unit):
+                self._clean_stop = False
+                self._state = "running"
+                return "running"
+            if self._state == "error":
+                return "error"
+            if self._clean_stop:
+                self._state = "stopped"
+                return "stopped"
+            result = self._systemctl.result(self._settings.browser_unit)
+            self._state = "stopped" if result in ("", "success", "oom-kill") else "error"
+            return self._state
 
-    def start(self, url: str) -> None:
+    def acquire(self, document_id: str) -> tuple[BrowserState, int]:
+        with self._op_lock:
+            self._expire_documents()
+            state = self.status()
+            if document_id not in self._released:
+                if state not in ("starting", "running"):
+                    self._panel_generation = self.start(BROWSER_START_URL)
+                    state = "running"
+                # An OAuth window belongs to its flow; only its own polls keep it alive.
+                if self._panel_generation == self._generation:
+                    self.touch()
+                    self._documents[document_id] = self._last_seen
+            return state, self._generation
+
+    def release(self, document_id: str) -> None:
+        with self._op_lock:
+            self._expire_documents()
+            # pagehide can beat the original acquire through the HTTP worker pool.
+            self._released[document_id] = self._clock.now()
+            owned = self._documents.pop(document_id, None)
+            if owned is not None and not self._documents and self._panel_generation == self._generation:
+                self.stop(self._generation)
+
+    def _expire_documents(self) -> None:
+        cutoff = self._clock.now() - self._settings.browser_idle_seconds
+        self._documents = {key: seen for key, seen in self._documents.items() if seen >= cutoff}
+        self._released = {key: seen for key, seen in self._released.items() if seen >= cutoff}
+
+    def stop_oauth(self, provider: str, state: str) -> None:
+        with self._op_lock:
+            if self._oauth_owner == (provider, state):
+                self.stop(self._generation)
+
+    def start(self, url: str, *, oauth_owner: tuple[str, str] | None = None) -> int:
         with self._op_lock:
             self._close_popup_monitor()
             self._generation += 1
+            self._documents.clear()
+            self._oauth_owner = oauth_owner
             LOGGER.info(
                 "browser start unit=%s generation=%d host=%s",
                 self._settings.browser_unit,
@@ -256,6 +292,7 @@ class BrowserManager:
                     self._systemctl.stop(self._settings.browser_unit)
                 raise
             self._state = "running"
+            return self._generation
 
     def stop(self, generation: int | None = None) -> None:
         with self._op_lock:
@@ -271,6 +308,9 @@ class BrowserManager:
                 self._state = "error"
                 raise
             self._clean_stop = True
+            self._oauth_owner = None
+            self._documents.clear()
+            self._panel_generation = None
             self._state = "stopped"
             self._order.clear()
             self.touch()
@@ -301,10 +341,18 @@ class BrowserManager:
             if not any(tab.id == tab_id for tab in view.tabs):
                 raise InvalidTab("the tab is not open")
             if len(view.tabs) == 1:
-                raise LastTab("the only tab cannot be closed")
+                replacement = self._open_window(BROWSER_START_URL, {tab_id})
+                self._call(self._cdp.activate_target, replacement)
             self._call(self._cdp.close_target, tab_id)
-            self._order = [item for item in self._order if item != tab_id]
-            return self._current(frozenset({tab_id}))
+            # Chrome acknowledges the close before removing the target from its list.
+            deadline = self._clock.now() + TAB_TIMEOUT_SECONDS
+            while True:
+                view = self._current()
+                if not any(tab.id == tab_id for tab in view.tabs):
+                    return view
+                if self._clock.now() >= deadline:
+                    raise BrowserError("the browser did not close the tab within 10 seconds")
+                self._clock.sleep(TAB_POLL_SECONDS)
 
     def navigate(self, url: str) -> TabsView:
         """Open a new app window at ``url`` and close the previously active one."""
@@ -334,11 +382,12 @@ class BrowserManager:
         return self._clock.now() - self._last_seen > self._settings.browser_idle_seconds
 
     def stop_if_idle(self) -> bool:
-        if not self.idle_expired() or self.status() not in ("starting", "running"):
-            return False
-        LOGGER.info("stopping idle browser unit %s", self._settings.browser_unit)
-        self.stop()
-        return True
+        with self._op_lock:
+            if not self.idle_expired() or self.status() not in ("starting", "running"):
+                return False
+            LOGGER.info("stopping idle browser unit %s", self._settings.browser_unit)
+            self.stop()
+            return True
 
     async def idle_watcher(self, interval: float = IDLE_WATCH_INTERVAL_SECONDS) -> None:
         while True:
