@@ -36,7 +36,7 @@ test('Russian typing, paste and copy survive the real X11 selection and focused 
     const wm = spawn('matchbox-window-manager', ['-use_titlebar', 'no'], { env, stdio: 'ignore' })
     const wmExit = once(wm, 'exit')
     try {
-      const remote = await chromium.launch({ headless: false, env, args: ['--kiosk'] })
+      const remote = await chromium.launch({ headless: false, env, args: ['--ozone-platform=x11', '--kiosk'] })
       try {
         const site = await remote.newPage({ viewport: null })
         await site.setContent('<textarea aria-label="Message" style="position:fixed;inset:0;width:100%;height:100%;background:#24c848"></textarea>')
